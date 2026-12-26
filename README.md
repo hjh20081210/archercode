@@ -56,17 +56,28 @@ packages/shared 共享类型与 WS 协议
 
 CLI 模式有两个 Tab：**Agent**（Plan/Act 对话）与 **Shell**（工作区真终端，node-pty / script 回退）。
 
-Agent 在项目工作区内执行真实工具：
+Agent 在项目工作区内执行真实工具（**18 件**，参照 MCP 官方 servers / browser-use / playwright-mcp / OpenHands）：
 
 | 工具 | 审批 | 说明 |
 |---|---|---|
-| `list_files` | — | 列出工作区文件（忽略 node_modules/.git/dist） |
-| `read_file` | — | 读取文本文件 |
-| `write_file` | ✅ | 写入/覆盖文件 |
+| `list_files` / `read_file` / `write_file` | 写 ✅ | 文件读取/写入（路径限制在工作区内） |
 | `run_command` | ✅ | 工作目录执行命令（120s 超时，输出截断） |
 | `git_diff` | — | git status + diff 汇总 |
+| `search_files` | — | 代码库全文检索（递归 grep，glob 过滤） |
+| `http_fetch` | — | 网页抓取 → 纯文本（去脚本/样式/标签） |
+| `web_search` | — | 联网搜索（DuckDuckGo 免 Key，不可达时优雅降级） |
+| `read_document` | — | PDF / DOCX / XLSX / PPTX / CSV → 纯文本 |
+| `sql_query` | — | SQLite 只读查询（内置 node:sqlite，上限 100 行） |
+| `analyze_image` | — | **识图**：视觉模型理解图片（path/url），未配置时返回本地元信息 |
+| `generate_image` | — | **AI 生图**（OpenAI 兼容 /images/generations） |
+| `transcribe_audio` | — | 语音转文字（OpenAI 兼容 whisper） |
+| `text_to_speech` | — | 文字转语音，生成 mp3 到工作区 |
+| `browser_screenshot` | — | 网页截图（服务端装 playwright 后启用，可衔接 analyze_image） |
+| `memory_save` / `memory_search` | — | 跨会话长期记忆（标签 + 关键词检索） |
+| `get_time` | — | 当前时间（IANA 时区） |
 
-- **审批门控**（Claude Code 式）：`write_file` / `run_command` 默认暂停等待你在 UI 点「批准 / 拒绝」；`AGENT_AUTO_APPROVE=true` 跳过（无人值守有风险）。
+- **审批门控**（Claude Code 式）：`write_file` / `run_command` 默认暂停等待你在 UI 点「批准 / 拒绝」；`AGENT_AUTO_APPROVE=true` 跳过（无人值守有风险）。其余工具全部免审批。
+- **多模态工具自动复用 BYOK**：识图/生图/语音用「设置 → 模型」里配置的 OpenAI 兼容 / Anthropic 提供方；未配置时优雅引导，不中断 Agent 循环。
 - 适配器：`mock`（离线模拟）/ `local`（真实工具确定性演示，无需 LLM）/ `openai` / `anthropic`（真实 LLM 工具调用循环）。
 - 所有路径限制在项目工作区内（拒绝 `..` 逃逸）；需先在 IDE 模式开通工作区。
 
