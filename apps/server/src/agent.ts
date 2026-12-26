@@ -17,6 +17,7 @@ import { gitDiff, listFiles, readFile, runCommand, writeFile } from "./tools.js"
 import fs from "node:fs";
 import path from "node:path";
 import { resolveModel, type ResolvedModel } from "./models.js";
+import { recordToolCall, recordModel } from "./metrics.js";
 
 export type AdapterName = "mock" | "local" | "openai" | "anthropic";
 type ToolName = "list_files" | "read_file" | "write_file" | "run_command" | "git_diff";
@@ -181,6 +182,7 @@ async function openaiTurn(m: ResolvedModel, messages: unknown[]): Promise<Turn |
   });
   if (!res.ok) throw new Error(`openai ${res.status}: ${await res.text()}`);
   const data = (await res.json()) as any;
+  recordModel(m.label, data.usage?.prompt_tokens ?? 0, data.usage?.completion_tokens ?? 0);
   const msg = data.choices[0].message;
   const calls: ToolCall[] = (msg["tool_calls"] ?? []).map((c: any) => ({
     id: c.id,
@@ -208,6 +210,7 @@ async function anthropicTurn(m: ResolvedModel, messages: unknown[]): Promise<Tur
   });
   if (!res.ok) throw new Error(`anthropic ${res.status}: ${await res.text()}`);
   const data = (await res.json()) as any;
+  recordModel(m.label, data.usage?.input_tokens ?? 0, data.usage?.output_tokens ?? 0);
   const calls: ToolCall[] = [];
   let text: string | undefined;
   for (const block of data.content ?? []) {
@@ -298,6 +301,7 @@ async function realLoop(
         result = `错误: ${String(err?.message ?? err)}`;
       }
       toolCallsDone++;
+      recordToolCall();
       emit(
         ev(session.id, {
           kind: "message",

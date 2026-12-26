@@ -270,6 +270,20 @@ html, body, #root {
   max-height: 120px; overflow-y: auto;
 }
 
+/* ---------- 通知 ---------- */
+.toast-stack {
+  position: fixed; right: 16px; bottom: 16px; z-index: 70;
+  display: flex; flex-direction: column; gap: 8px; max-width: 300px;
+}
+.toast {
+  background: var(--panel); border: 1px solid var(--line); border-radius: 12px;
+  box-shadow: var(--shadow); padding: 10px 13px; cursor: pointer;
+  animation: pop-in 0.18s ease-out;
+}
+.toast-approval { border-color: color-mix(in srgb, var(--accent) 50%, var(--line)); }
+.toast-done { border-color: color-mix(in srgb, var(--ok) 45%, var(--line)); }
+.toast-error { border-color: color-mix(in srgb, var(--bad) 45%, var(--line)); }
+
 /* ---------- 协作 ---------- */
 .role-chip {
   display: inline-flex; align-items: center; padding: 3px 10px; border-radius: 999px;
@@ -278,6 +292,20 @@ html, body, #root {
 .role-chip b { color: var(--text); font-weight: 600; margin-right: 5px; }
 .role-chip.dev b { color: var(--accent-ink); }
 .role-chip.owner b { color: var(--accent); }
+
+/* ---------- 通知 ---------- */
+.toast-stack {
+  position: fixed; right: 16px; bottom: 16px; z-index: 70;
+  display: flex; flex-direction: column; gap: 8px; max-width: 300px;
+}
+.toast {
+  background: var(--panel); border: 1px solid var(--line); border-radius: 12px;
+  box-shadow: var(--shadow); padding: 10px 13px; cursor: pointer;
+  animation: pop-in 0.18s ease-out;
+}
+.toast-approval { border-color: color-mix(in srgb, var(--accent) 50%, var(--line)); }
+.toast-done { border-color: color-mix(in srgb, var(--ok) 45%, var(--line)); }
+.toast-error { border-color: color-mix(in srgb, var(--bad) 45%, var(--line)); }
 
 /* ---------- 协作 ---------- */
 .peer-avatar {
@@ -351,6 +379,7 @@ html, body, #root {
 @keyframes fade-in { from { opacity: 0; } to { opacity: 1; } }
 .modal {
   width: min(420px, calc(100vw - 32px)); padding: 22px;
+  max-height: calc(100vh - 48px); overflow-y: auto;
   animation: pop-in 0.16s ease-out;
 }
 

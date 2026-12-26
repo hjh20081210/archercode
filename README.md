@@ -102,6 +102,18 @@ Agent 在项目工作区内执行真实工具：
 - 常驻不随连接断开关闭，闲置 30 分钟自动回收；输入时广播「某某 正在输入…」指示
 - 只读身份可看输出，无法输入；关闭终端需 dev 权限
 
+## 通知与团队计量（Phase 7）
+
+**推送通知**
+- Agent 事件驱动：**请求审批 / 任务完成 / 执行出错** → WS 广播 `notification` → 应用内 toast（右下角，6s 自动消失）
+- 设置 →「通知与用量」→「开启」浏览器桌面通知（Notification API），后台标签页也能收到
+- 移动端原生推送可经 Tauri 插件扩展（壳已就绪）
+
+**团队计量**
+- 按用户统计：提问 / 审批 / 评论 / 终端 / PR / 最近活跃
+- 全局统计：工具调用次数、LLM Tokens（usage 可得时按模型计入）
+- `GET /api/metrics`（dev+）、`DELETE` 重置（owner）；数据存 `data/metrics.json`
+
 ## 多端互通
 
 服务端是唯一状态源（`apps/server/data/state.json` 持久化），所有客户端经 WebSocket 收发全量状态 + 增量事件：
@@ -116,11 +128,12 @@ Agent 在项目工作区内执行真实工具：
 - Phase 0 ✅ Monorepo 脚手架、四模式 UI、Agent Gateway（mock + LLM 规划适配器）、Dots Runtime
 - Phase 1 ✅ GitHub 登录（PAT + OAuth）、仓库列表与绑定、clone 到沙箱工作区、Docker code-server 自动开通回填
 - Phase 2 ✅ Agent 真实工具执行（list/read/write/run/git_diff + 审批门控 + LLM 工具循环）、PTY 真终端（CLI 双 Tab）
-- Phase 3 🔶 Tauri 发布流水线（`.github/workflows/release.yml`：tag 触发三平台构建）+ 壳配置就绪 → 待 Rust 环境实机验证、推送通知
+- Phase 3 🔶 发布流水线：`release.yml`（tag 触发三平台桌面构建）+ `mobile.yml`（Android debug APK，workflow_dispatch）→ 待 Rust/SDK 环境实机验证
 - Phase 4 ✅ 每任务独立 git worktree 并行执行、自动创建 PR、GitHub Actions dispatch
 - Phase 5 ✅ BYOK 多模型（OpenAI 兼容 / Anthropic，连通测试，会话级选择）、在线状态、任务评论
 - Phase 6 ✅ 角色权限（owner/dev/viewer 全链路门控 + 用户管理）、共享终端（多端同屏共写、typing 指示、常驻回收）
-- 后续：推送通知、移动端打包实机、团队计量
+- Phase 7 ✅ 推送通知（应用内 toast + 浏览器桌面通知）、团队计量（按用户/模型用量）
+- 后续：iOS 打包实机、原生推送网关（APNs/FCM）、团队计量计费
 
 ## License
 

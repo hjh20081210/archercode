@@ -29,6 +29,10 @@ export function SettingsModal({ open, onClose, me, onAuthChange }: Props) {
   const [users, setUsers] = useState<AppUserMasked[] | null>(null);
   const [newUser, setNewUser] = useState<{ name: string; role: Role }>({ name: "", role: "dev" });
   const [issued, setIssued] = useState<{ name: string; token: string } | null>(null);
+  const [metrics, setMetrics] = useState<any>(null);
+  const [notifState, setNotifState] = useState(
+    () => (typeof Notification === "undefined" ? "unsupported" : Notification.permission)
+  );
 
   const load = () =>
     api<{ providers: ModelProvider[] }>("/api/models").then((r) => setProviders(r.providers ?? [])).catch(() => undefined);
@@ -38,6 +42,9 @@ export function SettingsModal({ open, onClose, me, onAuthChange }: Props) {
     load();
     if (me.role === "owner") {
       api<{ users: AppUserMasked[] }>("/api/users").then((r) => setUsers(r.users ?? [])).catch(() => setUsers(null));
+    }
+    if (me.role !== "viewer") {
+      api("/api/metrics").then(setMetrics).catch(() => setMetrics(null));
     }
   }, [open, me.role]);
 
@@ -213,6 +220,72 @@ export function SettingsModal({ open, onClose, me, onAuthChange }: Props) {
               </div>
             )}
           </>
+        )}
+
+        <div className="pop-sep my-4" />
+        <div className="side-label mb-2">通知与用量</div>
+        <div className="flex items-center justify-between rounded-xl bg-[var(--bg-elev)] px-3 py-2">
+          <div className="text-[12.5px]">
+            浏览器桌面通知
+            <span className="ml-2 text-[10.5px] text-[var(--text-3)]">
+              {notifState === "granted" ? "已开启" : notifState === "denied" ? "已被浏览器拒绝" : notifState === "unsupported" ? "当前环境不支持" : "未开启"}
+            </span>
+          </div>
+          <button
+            onClick={async () => {
+              if (typeof Notification === "undefined") return;
+              const r = await Notification.requestPermission();
+              setNotifState(r);
+            }}
+            disabled={notifState !== "default"}
+            className="btn btn-ghost btn-sm"
+          >
+            {notifState === "default" ? "开启" : "查看"}
+          </button>
+        </div>
+
+        {me.role !== "viewer" && metrics && (
+          <div className="mt-2">
+            <div className="mb-1 flex items-center justify-between">
+              <span className="text-[12px] font-medium">团队用量</span>
+              <button
+                onClick={async () => {
+                  if (me.role === "owner") {
+                    await api("/api/metrics", { method: "DELETE" });
+                    setMetrics(await api("/api/metrics"));
+                  }
+                }}
+                disabled={me.role !== "owner"}
+                className="btn btn-ghost btn-sm"
+              >
+                重置
+              </button>
+            </div>
+            <div className="grid grid-cols-3 gap-1.5 text-center">
+              <div className="rounded-lg bg-[var(--bg-elev)] px-2 py-1.5">
+                <div className="text-[15px] font-semibold">{metrics.toolCalls}</div>
+                <div className="text-[10px] text-[var(--text-3)]">工具调用</div>
+              </div>
+              <div className="rounded-lg bg-[var(--bg-elev)] px-2 py-1.5">
+                <div className="text-[15px] font-semibold">{metrics.tokensIn + metrics.tokensOut}</div>
+                <div className="text-[10px] text-[var(--text-3)]">LLM Tokens</div>
+              </div>
+              <div className="rounded-lg bg-[var(--bg-elev)] px-2 py-1.5">
+                <div className="text-[15px] font-semibold">{Object.keys(metrics.byUser).length}</div>
+                <div className="text-[10px] text-[var(--text-3)]">活跃成员</div>
+              </div>
+            </div>
+            <div className="mt-1.5 space-y-1">
+              {Object.entries(metrics.byUser).map(([name, m]: any) => (
+                <div key={name} className="flex items-center gap-2 rounded-lg px-2 py-1 text-[11.5px]">
+                  <span className="w-16 truncate font-medium">{name}</span>
+                  <span className="text-[var(--text-3)]">
+                    提问 {m.prompts} · 审批 {m.approvals} · 评论 {m.comments} · 终端 {m.terminals} · PR {m.prs}
+                  </span>
+                </div>
+              ))}
+            </div>
+          </div>
         )}
 
         {me.role === "viewer" && (

@@ -163,6 +163,7 @@ export type ServerMessage =
   | { type: "terminal.typing"; terminalId: string; name: string }
   | { type: "auth.state"; name: string | null; role: Role; token?: string }
   | { type: "presence"; users: PresenceUser[] }
+  | { type: "notification"; kind: "approval" | "done" | "error"; title: string; body?: string }
   | { type: "error"; message: string };
 
 export const MODE_LABELS: Record<Mode, string> = {

@@ -1,0 +1,44 @@
+name: Mobile (Android, Tauri)
+
+# 手动触发：需在 GitHub Secrets 配置 ANDROID_KEYSTORE 等（首次可先只验证 debug 构建）
+on:
+  workflow_dispatch:
+
+jobs:
+  android:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - uses: android-actions/setup-android@v3
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android,armv7-linux-androideabi,i686-linux-android,x86_64-linux-android
+
+      - run: npm ci
+
+      - name: Init Tauri Android
+        working-directory: apps/desktop
+        run: |
+          npx tauri android init --ci || true
+
+      - name: Build Android (debug)
+        working-directory: apps/desktop
+        run: npx tauri android build --debug --target aarch64
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: archercode-android
+          path: apps/desktop/src-tauri/gen/android/app/build/outputs/apk/

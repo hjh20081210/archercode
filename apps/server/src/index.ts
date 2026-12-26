@@ -23,6 +23,7 @@ import { registerPrRoutes } from "./pr.js";
 import { registerModelRoutes, loadModels } from "./models.js";
 import { registerAppAuthRoutes, loadUsers, verifyAppUser, can } from "./appauth.js";
 import type { Role } from "@archercode/shared";
+import { registerMetricRoutes, loadMetrics, recordUser } from "./metrics.js";
 import { TerminalManager } from "./terminal.js";
 import { findDot, findSession, findTask, genId, getState, loadState, saveState } from "./store.js";
 
@@ -56,6 +57,14 @@ function broadcast(msg: ServerMessage, except?: WebSocket) {
 
 function broadcastAgentEvent(e: AgentEvent) {
   broadcast({ type: "agent.event", event: e });
+  // 推送通知：审批请求 / 任务完成 / 失败
+  if (e.kind === "approval") {
+    broadcast({ type: "notification", kind: "approval", title: "请求审批", body: e.title });
+  } else if (e.kind === "done") {
+    broadcast({ type: "notification", kind: "done", title: "任务完成", body: e.detail ?? e.title });
+  } else if (e.kind === "error" && e.title && !e.title.includes("已停止")) {
+    broadcast({ type: "notification", kind: "error", title: "执行出错", body: e.detail ?? e.title });
+  }
   // Workflow 联动：任务绑定的会话完成 → 自动流转到「待审」
   if (e.kind === "done" || e.kind === "error") {
     const s = findSession(e.sessionId);
@@ -181,6 +190,7 @@ async function handleMessage(msg: ClientMessage, ws?: WebSocket): Promise<void> 
           s.modelId = msg.modelId || undefined;
           saveState();
         }
+        recordUser(ws && connUser.get(ws), "prompts");
         runPrompt(s, msg.text, broadcastAgentEvent);
       }
       break;
@@ -198,6 +208,7 @@ async function handleMessage(msg: ClientMessage, ws?: WebSocket): Promise<void> 
       if (t && msg.text.trim()) {
         const author = (ws && presence.get(ws)?.name) || getAuth()?.login || "访客";
         (t.comments ??= []).push({ id: genId("cmt"), author, text: msg.text.trim().slice(0, 500), ts: Date.now() });
+        recordUser(author, "comments");
         saveState();
       }
       break;
@@ -208,11 +219,13 @@ async function handleMessage(msg: ClientMessage, ws?: WebSocket): Promise<void> 
     }
     case "agent.approve": {
       approveToolCall(msg.toolCallId, msg.approve);
+      recordUser(ws && connUser.get(ws), "approvals");
       break;
     }
     case "terminal.open": {
       const id = await terminals.open(msg.projectId, msg.name ?? "main", msg.cols ?? 90, msg.rows ?? 28);
       if (id && ws) {
+        recordUser(connUser.get(ws), "terminals");
         send(ws, { type: "terminal.opened", terminalId: id });
       } else if (ws) {
         send(ws, { type: "error", message: "workspace not ready" });
@@ -342,6 +355,8 @@ registerModelRoutes(app);
 loadModels();
 registerAppAuthRoutes(app);
 loadUsers();
+registerMetricRoutes(app);
+loadMetrics();
 
 // Dots 心跳
 startDotsRuntime(broadcastDotEvent);

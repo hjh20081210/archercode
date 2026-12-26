@@ -11,7 +11,8 @@ import { getState, saveState } from "./store.js";
 import { getToken } from "./auth.js";
 import { parseRepo, fetchRepoMeta } from "./github.js";
 import { baseRepoDir, ensureTaskWorktree, removeTaskWorktree, taskBranch } from "./worktrees.js";
-import { requireRole } from "./appauth.js";
+import { requireRole, userFromRequest } from "./appauth.js";
+import { recordUser } from "./metrics.js";
 
 function git(args: string[], cwd: string, token?: string): Promise<string> {
   return new Promise((resolve, reject) => {
@@ -128,6 +129,7 @@ export function registerPrRoutes(app: FastifyInstance, onUpdate: () => void): vo
     const body = (req.body as { title?: string; body?: string }) ?? {};
     try {
       const result = await createPrForTask(task, body);
+      recordUser(userFromRequest(req)?.name, "prs");
       onUpdate();
       return result;
     } catch (err: any) {

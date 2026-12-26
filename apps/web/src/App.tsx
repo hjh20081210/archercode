@@ -58,6 +58,7 @@ export default function App() {
     role: localStorage.getItem("archer.app.token") ? "dev" : "viewer",
   }));
   const [authOpen, setAuthOpen] = useState(false);
+  const [toasts, setToasts] = useState<{ id: number; kind: string; title: string; body?: string }[]>([]);
   const canOperate = me.role !== "viewer";
 
   useEffect(() => {
@@ -74,6 +75,19 @@ export default function App() {
     () => {
       const unsub = onEvent((msg) => {
         if (msg.type === "presence") setPeers(msg.users);
+        if (msg.type === "auth.state") setMe({ name: msg.name, role: msg.role });
+        if (msg.type === "notification") {
+          const t = { id: Date.now() + Math.random(), kind: msg.kind, title: msg.title, body: msg.body };
+          setToasts((prev) => [...prev.slice(-3), t]);
+          setTimeout(() => setToasts((prev) => prev.filter((x) => x.id !== t.id)), 6000);
+          if ("Notification" in window && Notification.permission === "granted") {
+            try {
+              new Notification(`ArcherCode · ${msg.title}`, { body: msg.body ?? "" });
+            } catch {
+              /* ignore */
+            }
+          }
+        }
       });
       return () => {
         unsub();
@@ -325,6 +339,16 @@ export default function App() {
           )}
         </div>
       </main>
+
+      {/* 应用内通知 */}
+      <div className="toast-stack">
+        {toasts.map((t) => (
+          <div key={t.id} className={`toast toast-${t.kind}`} onClick={() => setToasts((prev) => prev.filter((x) => x.id !== t.id))}>
+            <div className="text-[12.5px] font-medium">{t.title}</div>
+            {t.body && <div className="mt-0.5 line-clamp-2 text-[11px] text-[var(--text-2)]">{t.body}</div>}
+          </div>
+        ))}
+      </div>
 
       <GitHubModal open={ghOpen} onClose={() => setGhOpen(false)} user={user} onUserChange={setUser} />
       <SettingsModal open={settingsOpen} onClose={() => setSettingsOpen(false)} me={me} onAuthChange={setMe} />
