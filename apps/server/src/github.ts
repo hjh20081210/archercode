@@ -1,10 +1,12 @@
 /**
- * GitHub Service（Phase 1 切片）
- *  - 仓库标识解析（"owner/repo" 或完整 URL）
- *  - 仓库元数据查询（GitHub REST API，可选用 GITHUB_TOKEN 提升限额）
- *  - Phase 1 后续：OAuth 登录、clone 到沙箱工作区、PR/Issue、Webhook
+ * GitHub Service（Phase 1）
+ *  - 仓库元数据 / 仓库列表
+ *  - 项目绑定仓库（校验存在性 → 记录 → 重置工作区状态）
+ *  - 后续：PR / Issue / Webhook（Phase 4）
  */
 import type { FastifyInstance } from "fastify";
+import { getState, saveState } from "./store.js";
+import { getToken } from "./auth.js";
 
 export interface RepoRef {
   owner: string;
@@ -13,7 +15,9 @@ export interface RepoRef {
 
 export function parseRepo(input: string): RepoRef | null {
   const s = input.trim();
-  const m = s.match(/github\.com\/([\w.-]+)\/([\w.-]+?)(?:\.git)?\/?$/) ?? s.match(/^([\w.-]+)\/([\w.-]+)$/);
+  const m =
+    s.match(/github\.com\/([\w.-]+)\/([\w.-]+?)(?:\.git)?\/?$/) ??
+    s.match(/^([\w.-]+)\/([\w.-]+)$/);
   if (!m) return null;
   return { owner: m[1], name: m[2] };
 }
@@ -31,18 +35,19 @@ interface RepoMeta {
 const cache = new Map<string, { at: number; data: RepoMeta }>();
 const TTL = 5 * 60_000;
 
+function ghHeaders(): Record<string, string> {
+  const h: Record<string, string> = { accept: "application/vnd.github+json", "user-agent": "archercode/0.1" };
+  const token = getToken();
+  if (token) h.authorization = `Bearer ${token}`;
+  return h;
+}
+
 export async function fetchRepoMeta(ref: RepoRef): Promise<RepoMeta> {
   const key = `${ref.owner}/${ref.name}`;
   const hit = cache.get(key);
   if (hit && Date.now() - hit.at < TTL) return hit.data;
 
-  const headers: Record<string, string> = {
-    accept: "application/vnd.github+json",
-    "user-agent": "archercode/0.1",
-  };
-  if (process.env.GITHUB_TOKEN) headers.authorization = `Bearer ${process.env.GITHUB_TOKEN}`;
-
-  const res = await fetch(`https://api.github.com/repos/${ref.owner}/${ref.name}`, { headers });
+  const res = await fetch(`https://api.github.com/repos/${ref.owner}/${ref.name}`, { headers: ghHeaders() });
   if (!res.ok) {
     throw Object.assign(new Error(`github ${res.status}`), { statusCode: res.status });
   }
@@ -60,7 +65,7 @@ export async function fetchRepoMeta(ref: RepoRef): Promise<RepoMeta> {
   return data;
 }
 
-export function registerGithubRoutes(app: FastifyInstance): void {
+export function registerGithubRoutes(app: FastifyInstance, onUpdate: () => void): void {
   app.get("/api/github/info", async (req, reply) => {
     const q = (req.query as { repo?: string }) ?? {};
     const ref = q.repo ? parseRepo(q.repo) : null;
@@ -71,5 +76,57 @@ export function registerGithubRoutes(app: FastifyInstance): void {
       if (err?.statusCode === 404) return reply.code(404).send({ error: "repo not found" });
       throw err;
     }
+  });
+
+  // 已登录用户的仓库列表（用于选择绑定）
+  app.get("/api/github/repos", async () => {
+    if (!getToken()) return { authenticated: false, repos: [] };
+    const res = await fetch("https://api.github.com/user/repos?per_page=100&sort=pushed", {
+      headers: ghHeaders(),
+    });
+    if (!res.ok) return { authenticated: false, repos: [], error: `github ${res.status}` };
+    const list = (await res.json()) as any[];
+    return {
+      authenticated: true,
+      repos: list.map((r) => ({
+        fullName: r.full_name as string,
+        private: !!r.private,
+        stars: r.stargazers_count as number,
+        pushedAt: r.pushed_at as string,
+      })),
+    };
+  });
+
+  // 绑定仓库到项目
+  app.post("/api/projects/:id/repo", async (req, reply) => {
+    const body = (req.body as { repo?: string }) ?? {};
+    const ref = parseRepo(body.repo ?? "");
+    const project = getState().projects.find((p) => p.id === (req.params as { id: string }).id);
+    if (!project) return reply.code(404).send({ error: "project not found" });
+    if (!ref) return reply.code(400).send({ error: "invalid repo" });
+    try {
+      await fetchRepoMeta(ref);
+    } catch (err: any) {
+      return reply.code(err?.statusCode === 404 ? 404 : 502).send({ error: "repo not accessible" });
+    }
+    project.repo = `${ref.owner}/${ref.name}`;
+    if (project.workspace) {
+      project.workspace.status = "none";
+      project.workspace.codeServerUrl = undefined;
+      project.workspace.container = undefined;
+      project.workspace.error = undefined;
+    }
+    saveState();
+    onUpdate();
+    return { ok: true, project };
+  });
+
+  app.delete("/api/projects/:id/repo", async (req, reply) => {
+    const project = getState().projects.find((p) => p.id === (req.params as { id: string }).id);
+    if (!project) return reply.code(404).send({ error: "project not found" });
+    project.repo = undefined;
+    saveState();
+    onUpdate();
+    return { ok: true };
   });
 }

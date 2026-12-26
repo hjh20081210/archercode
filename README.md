@@ -45,6 +45,13 @@ packages/shared 共享类型与 WS 协议
 顶栏可切换三套背景主题：**暖白**（默认）/ **暖夜**（暖调深色）/ **墨黑**（Trae 式冷黑），偏好本地持久化。
 
 
+## GitHub 登录与沙箱工作区（Phase 1）
+
+1. **登录**：点击左侧栏 GitHub 图标 → 粘贴 Personal Access Token（`repo` 权限）即可；若配置了 OAuth App（`GITHUB_CLIENT_ID/SECRET`，回调 `<origin>/api/auth/github/callback`），弹窗会额外显示 OAuth 登录按钮。Token 保存在服务端 `data/auth.json`（0600，gitignore），不会进入代码库。
+2. **绑定仓库**：IDE 模式工具栏输入 `owner/repo` 绑定（校验存在性），侧栏与顶栏显示仓库徽标。
+3. **开通工作区**：一键开通 → 服务端 clone 仓库到 `data/workspaces/<projectId>`（token 走 HTTP header，不写入 `.git/config`）。
+4. **code-server 自动开通**：检测到 Docker 时自动 `docker run codercom/code-server` 并映射随机端口，地址自动回填到 IDE 模式（iframe）；无 Docker 时回退本地目录模式，装好 Docker 后点「重新开通」即可。
+
 ## 多端互通
 
 服务端是唯一状态源（`apps/server/data/state.json` 持久化），所有客户端经 WebSocket 收发全量状态 + 增量事件：
@@ -57,7 +64,7 @@ packages/shared 共享类型与 WS 协议
 ## 路线图
 
 - Phase 0 ✅ Monorepo 脚手架、四模式 UI、Agent Gateway（mock + LLM 规划适配器）、Dots Runtime
-- Phase 1 🔶 GitHub 仓库关联（项目可绑定 GitHub 仓库、/api/github/info 元数据查询）→ 沙箱工作区容器编排 + code-server 自动开通 + OAuth
+- Phase 1 ✅ GitHub 登录（PAT + OAuth）、仓库列表与绑定、clone 到沙箱工作区、Docker code-server 自动开通回填
 - Phase 2 真实工具执行（文件读写 / 命令 / diff 回放）、PTY 终端
 - Phase 3 Tauri 桌面/移动端打包、推送通知
 - Phase 4 Workflow 并行沙箱任务、自动 PR、GitHub Actions 集成

@@ -55,11 +55,23 @@ export interface Dot {
   activity: DotEvent[];
 }
 
+export interface WorkspaceInfo {
+  status: "none" | "creating" | "ready" | "error";
+  mode?: "docker" | "local";
+  dir?: string;
+  container?: string;
+  codeServerUrl?: string;
+  repo?: string;
+  clonedAt?: number;
+  error?: string;
+}
+
 export interface Project {
   id: string;
   name: string;
   repo?: string;
   createdAt: number;
+  workspace?: WorkspaceInfo;
 }
 
 export interface Session {

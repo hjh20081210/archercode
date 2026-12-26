@@ -1,6 +1,8 @@
 import { useEffect, useState } from "react";
 import type { Mode, TaskStatus } from "@archercode/shared";
 import { useWorkspace } from "./lib/ws";
+import { api } from "./lib/api";
+import { GitHubModal } from "./components/GitHubModal";
 import { CliMode } from "./modes/CliMode";
 import { IdeMode } from "./modes/IdeMode";
 import { WorkflowMode } from "./modes/WorkflowMode";
@@ -43,6 +45,12 @@ export default function App() {
   const [creating, setCreating] = useState(false);
   const [newProject, setNewProject] = useState("");
   const [newRepo, setNewRepo] = useState("");
+  const [user, setUser] = useState<string | null>(null);
+  const [ghOpen, setGhOpen] = useState(false);
+
+  useEffect(() => {
+    api<{ user: string | null }>("/api/auth/config").then((c) => setUser(c.user)).catch(() => undefined);
+  }, []);
 
   const projects = state?.projects ?? [];
   const sessions = state?.sessions ?? [];
@@ -100,10 +108,14 @@ export default function App() {
       <nav className="rail">
         <div className="brand-glyph">A</div>
         <button className="rail-btn active" title="项目"><Icon d={ICONS.projects} /></button>
-        <button className="rail-btn" title="GitHub（Phase 1）"><Icon d={ICONS.github} /></button>
+        <button className="rail-btn" title={user ? `GitHub · ${user}` : "连接 GitHub"} onClick={() => setGhOpen(true)}>
+          <Icon d={ICONS.github} />
+        </button>
         <button className="rail-btn" title="设置"><Icon d={ICONS.settings} /></button>
         <div className="rail-spacer" />
-        <div className="rail-avatar" title="本地工作区">L</div>
+        <div className="rail-avatar" title={user ?? "本地工作区"} onClick={() => setGhOpen(true)} style={{ cursor: "pointer" }}>
+          {user ? user[0]?.toUpperCase() : "L"}
+        </div>
       </nav>
 
       {/* 项目侧栏 */}
@@ -228,7 +240,10 @@ export default function App() {
             ) : (
               <div className="flex h-full items-center justify-center text-[var(--text-3)]">正在建立 CLI 会话…</div>
             ))}
-          {mode === "ide" && <IdeMode />}
+          {mode === "ide" && project && <IdeMode project={project} />}
+          {mode === "ide" && !project && (
+            <div className="flex h-full items-center justify-center text-[var(--text-3)]">先选择或创建一个项目</div>
+          )}
           {mode === "workflow" && currentProjectId && (
             <div className="content-pad">
               <WorkflowMode
@@ -252,6 +267,8 @@ export default function App() {
           )}
         </div>
       </main>
+
+      <GitHubModal open={ghOpen} onClose={() => setGhOpen(false)} user={user} onUserChange={setUser} />
     </div>
   );
 }

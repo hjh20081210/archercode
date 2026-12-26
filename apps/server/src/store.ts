@@ -5,6 +5,7 @@ import type { AgentEvent, Dot, DotEvent, Session, Task, WorkspaceState } from "@
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const DATA_DIR = process.env.ARCHERCODE_DATA_DIR ?? path.join(__dirname, "..", "data");
+export { DATA_DIR };
 const STATE_FILE = path.join(DATA_DIR, "state.json");
 
 let state: WorkspaceState = { projects: [], sessions: [], tasks: [], dots: [] };

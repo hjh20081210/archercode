@@ -4,4 +4,6 @@ dist/
 .env
 .env.local
 apps/server/data/state.json
+apps/server/data/auth.json
+apps/server/data/workspaces/
 .DS_Store

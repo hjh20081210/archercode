@@ -17,6 +17,8 @@ import type {
 import { getAdapter, runPrompt, stopRun } from "./agent.js";
 import { applyFeedback, createDot, ensureDemoDot, startDotsRuntime } from "./dots.js";
 import { registerGithubRoutes } from "./github.js";
+import { registerAuthRoutes, getAuth } from "./auth.js";
+import { registerSandboxRoutes, sandboxMode } from "./sandbox.js";
 import { findDot, findSession, findTask, genId, getState, loadState, saveState } from "./store.js";
 
 const PORT = Number(process.env.PORT ?? 8080);
@@ -28,9 +30,9 @@ app.get("/api/health", async () => ({
   adapter: getAdapter(),
   projects: getState().projects.length,
   dots: getState().dots.length,
+  sandbox: sandboxMode(),
+  user: getAuth()?.login ?? null,
 }));
-
-registerGithubRoutes(app);
 
 const server = app.server as http.Server;
 const wss = new WebSocketServer({ server, path: "/ws" });
@@ -196,6 +198,12 @@ wss.on("connection", (ws) => {
   ws.on("close", () => clients.delete(ws));
   ws.on("error", () => clients.delete(ws));
 });
+
+// REST 变更（绑定仓库、工作区编排）后向所有客户端同步状态
+const broadcastState = () => broadcast({ type: "state", state: getState() });
+registerAuthRoutes(app);
+registerGithubRoutes(app, broadcastState);
+registerSandboxRoutes(app, broadcastState);
 
 // Dots 心跳
 startDotsRuntime(broadcastDotEvent);

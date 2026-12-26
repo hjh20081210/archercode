@@ -285,8 +285,24 @@ html, body, #root {
 .send-btn:hover { opacity: 0.88; }
 
 /* ---------- IDE 模式 ---------- */
-.ide-frame { flex: 1; min-height: 0; padding: 14px; }
+.toolbar {
+  display: flex; align-items: center; gap: 8px; flex: none;
+  margin-bottom: 12px; min-height: 38px;
+}
+.ide-frame { flex: 1; min-height: 0; padding: 0 0 2px; }
 .ide-frame iframe { width: 100%; height: 100%; border: 1px solid var(--line); border-radius: 14px; background: var(--terminal); }
+
+/* ---------- 弹窗 ---------- */
+.modal-backdrop {
+  position: fixed; inset: 0; z-index: 60; display: grid; place-items: center;
+  background: rgba(20, 16, 10, 0.38); backdrop-filter: blur(6px);
+  animation: fade-in 0.15s ease-out;
+}
+@keyframes fade-in { from { opacity: 0; } to { opacity: 1; } }
+.modal {
+  width: min(420px, calc(100vw - 32px)); padding: 22px;
+  animation: pop-in 0.16s ease-out;
+}
 
 /* ---------- Workflow 模式 ---------- */
 .board {
