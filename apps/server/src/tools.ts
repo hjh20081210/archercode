@@ -332,3 +332,183 @@ revised_prompt: ${d.revised_prompt ?? ""}`;
     return `生图异常: ${String(err?.message ?? err).slice(0, 160)}`;
   }
 }
+
+// ============ Phase 9：批量整合（文档/数据库/记忆/语音/浏览器/时间，参照 MCP 官方 servers 与 browser-use） ============
+
+/** 读取办公文档：PDF / DOCX / XLSX / CSV / PPTX → 纯文本 */
+export async function readDocument(workDir: string, rel: string, maxLen = 6000): Promise<string> {
+  const full = resolveInWorkdir(workDir, rel);
+  const ext = path.extname(full).toLowerCase();
+  const buf = fs.readFileSync(full);
+  if (buf.length > 30 * 1024 * 1024) return `文件过大（${(buf.length / 1024 / 1024).toFixed(1)}MB），上限 30MB`;
+  try {
+    let text = "";
+    if (ext === ".pdf") {
+      const { PDFParse } = await import("pdf-parse" as any);
+      const parser = new PDFParse({ data: new Uint8Array(buf) });
+      text = (await parser.getText()).text;
+      await parser.destroy();
+    } else if (ext === ".docx") {
+      const mammoth = await import("mammoth" as any);
+      const r = await mammoth.extractRawText({ buffer: buf });
+      text = r.value;
+    } else if (ext === ".xlsx" || ext === ".xls") {
+      const XLSX = await import("xlsx" as any);
+      const wb = XLSX.read(buf, { type: "buffer" });
+      text = wb.SheetNames.map((name: string) => {
+        const csv = XLSX.utils.sheet_to_csv(wb.Sheets[name], { blankrows: false });
+        return `## Sheet: ${name}\n${csv}`;
+      }).join("\n\n");
+    } else if (ext === ".pptx") {
+      const JSZip = (await import("jszip" as any)).default;
+      const zip = await JSZip.loadAsync(buf);
+      const slides = Object.keys(zip.files).filter((n) => /^ppt\/slides\/slide\d+\.xml$/.test(n)).sort();
+      const parts: string[] = [];
+      for (const name of slides) {
+        const xml = await zip.files[name].async("string");
+        const texts = [...xml.matchAll(/<a:t>([^<]*)<\/a:t>/g)].map((m) => m[1]);
+        parts.push(`## ${name.split("/").pop()}\n${texts.join(" ")}`);
+      }
+      text = parts.join("\n\n");
+    } else {
+      text = buf.toString("utf8");
+    }
+    const trimmed = text.trim().slice(0, maxLen);
+    return `${rel} (${ext || "text"})\n\n${trimmed}${text.length > maxLen ? "\n…(截断)" : ""}` || "(空文档)";
+  } catch (err: any) {
+    return `解析失败: ${String(err?.message ?? err).slice(0, 200)}`;
+  }
+}
+
+/** SQLite 查询（node:sqlite 内置，无依赖），上限 100 行 */
+export async function sqlQuery(workDir: string, rel: string, query: string): Promise<string> {
+  if (!query.trim()) return "query 必填";
+  try {
+    const { DatabaseSync } = (await import("node:sqlite")) as typeof import("node:sqlite");
+    const db = new DatabaseSync(resolveInWorkdir(workDir, rel), { readOnly: true });
+    try {
+      const rows = db.prepare(query.slice(0, 2000)).all() as Record<string, unknown>[];
+      const capped = rows.slice(0, 100);
+      return `共 ${rows.length} 行（显示前 ${capped.length}）\n` + capped.map((r) => JSON.stringify(r)).join("\n");
+    } finally {
+      db.close();
+    }
+  } catch (err: any) {
+    return `SQL 执行失败: ${String(err?.message ?? err).slice(0, 200)}`;
+  }
+}
+
+// ---------- 长期记忆（参照 MCP memory server，简化的 JSON 存储） ----------
+const MEMORY_FILE = path.join(process.cwd(), "data", "memory.json");
+interface MemoryItem { id: string; text: string; tags: string[]; ts: number }
+function loadMemory(): MemoryItem[] {
+  try {
+    return JSON.parse(fs.readFileSync(MEMORY_FILE, "utf8"));
+  } catch {
+    return [];
+  }
+}
+function saveMemory(items: MemoryItem[]): void {
+  fs.mkdirSync(path.dirname(MEMORY_FILE), { recursive: true });
+  fs.writeFileSync(MEMORY_FILE, JSON.stringify(items, null, 2), { mode: 0o600 });
+}
+export function memorySave(text: string, tags: string[] = []): string {
+  const items = loadMemory();
+  items.push({ id: `mem_${Date.now().toString(36)}`, text: text.slice(0, 2000), tags: tags.slice(0, 5), ts: Date.now() });
+  saveMemory(items.slice(-500));
+  return `已保存记忆 #${items.length}${tags.length ? `（标签: ${tags.join(", ")}）` : ""}`;
+}
+export function memorySearch(query: string, tag?: string, max = 10): string {
+  const items = loadMemory().filter((m) => {
+    const hitText = !query || m.text.toLowerCase().includes(query.toLowerCase());
+    const hitTag = !tag || m.tags.some((t) => t.toLowerCase().includes(tag.toLowerCase()));
+    return hitText && hitTag;
+  });
+  if (!items.length) return "(无匹配记忆)";
+  return items.slice(-max).map((m) => `[${new Date(m.ts).toLocaleString("zh-CN")}]${m.tags.length ? ` {${m.tags.join(",")}}` : ""} ${m.text}`).join("\n");
+}
+
+// ---------- 语音（复用 BYOK OpenAI 兼容端点：/audio/*） ----------
+export async function transcribeAudio(workDir: string, target: { path?: string; url?: string }, language = "zh"): Promise<string> {
+  const p = imageProvider();
+  if (!p) return "未配置语音模型：在「设置 → 模型」添加 OpenAI 兼容提供方（如 whisper-1）后可用";
+  try {
+    let buf: Buffer;
+    let filename = "audio.mp3";
+    if (target.url && /^https?:\/\//.test(target.url)) {
+      const res = await fetch(target.url);
+      if (!res.ok) return `拉取音频失败 HTTP ${res.status}`;
+      buf = Buffer.from(await res.arrayBuffer());
+      filename = target.url.split("/").pop()?.slice(0, 60) || filename;
+    } else if (target.path) {
+      buf = fs.readFileSync(resolveInWorkdir(workDir, target.path));
+      filename = path.basename(target.path);
+    } else return "需要 path 或 url";
+    if (buf.length > 25 * 1024 * 1024) return "音频过大（上限 25MB）";
+    const form = new FormData();
+    form.append("file", new Blob([buf]), filename);
+    form.append("model", "whisper-1");
+    if (language) form.append("language", language.slice(0, 8));
+    const res = await fetch(`${p.baseUrl}/audio/transcriptions`, { method: "POST", headers: { authorization: `Bearer ${p.apiKey}` }, body: form });
+    if (!res.ok) return `转写失败 HTTP ${res.status}: ${(await res.text()).slice(0, 160)}`;
+    const data = (await res.json()) as any;
+    return `转写结果:\n${data.text ?? JSON.stringify(data).slice(0, 500)}`;
+  } catch (err: any) {
+    return `转写异常: ${String(err?.message ?? err).slice(0, 160)}`;
+  }
+}
+
+export async function textToSpeech(workDir: string, text: string, voice = "alloy"): Promise<string> {
+  if (!text.trim()) return "text 必填";
+  const p = imageProvider();
+  if (!p) return "未配置语音模型：在「设置 → 模型」添加 OpenAI 兼容提供方后可用";
+  try {
+    const res = await fetch(`${p.baseUrl}/audio/speech`, {
+      method: "POST",
+      headers: { "content-type": "application/json", authorization: `Bearer ${p.apiKey}` },
+      body: JSON.stringify({ model: "tts-1", input: text.slice(0, 4000), voice }),
+    });
+    if (!res.ok) return `TTS 失败 HTTP ${res.status}: ${(await res.text()).slice(0, 160)}`;
+    const out = path.join(workDir, `tts_${Date.now()}.mp3`);
+    fs.writeFileSync(out, Buffer.from(await res.arrayBuffer()));
+    return `已生成语音文件: ${path.relative(workDir, out)}`;
+  } catch (err: any) {
+    return `TTS 异常: ${String(err?.message ?? err).slice(0, 160)}`;
+  }
+}
+
+// ---------- 浏览器截图（参照 browser-use / playwright-mcp；本机装了 playwright 才启用） ----------
+export async function browserScreenshot(workDir: string, url: string, fullPage = true): Promise<string> {
+  if (!/^https?:\/\//.test(url)) return "url 必须以 http(s):// 开头";
+  let chromium: any;
+  try {
+    chromium = (await import("playwright" as any)).chromium;
+  } catch {
+    return "浏览器自动化未启用：在服务端执行 `npm i -D playwright && npx playwright install chromium` 后可用（参照 browser-use / playwright-mcp）";
+  }
+  const browser = await chromium.launch({ headless: true });
+  try {
+    const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
+    await page.goto(url, { timeout: 30000, waitUntil: "domcontentloaded" });
+    const out = path.join(workDir, `shot_${Date.now()}.png`);
+    await page.screenshot({ path: out, fullPage });
+    const title = await page.title();
+    return `已截图: ${path.relative(workDir, out)}（「${title}」${fullPage ? "，全页" : ""}）。可用 analyze_image 让视觉模型理解截图内容。`;
+  } finally {
+    await browser.close();
+  }
+}
+
+/** 当前时间（参照 MCP time server，支持 IANA 时区） */
+export function getTime(timezone?: string): string {
+  const now = new Date();
+  const zones = [timezone, "Asia/Shanghai", "UTC"].filter(Boolean) as string[];
+  const fmt = (tz: string) => {
+    try {
+      return `${tz}: ${now.toLocaleString("zh-CN", { timeZone: tz, hour12: false })}（星期${["日","一","二","三","四","五","六"][new Date(now.toLocaleString("en-US", { timeZone: tz })).getDay()]}）`;
+    } catch {
+      return `${tz}: 无效时区`;
+    }
+  };
+  return `${fmt(zones[0])}\nISO: ${now.toISOString()}\nUnix: ${Math.floor(now.getTime() / 1000)}\n${zones.slice(1).map(fmt).join("\n")}`;
+}

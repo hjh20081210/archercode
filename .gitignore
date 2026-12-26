@@ -10,3 +10,4 @@ apps/server/data/workspaces/
 apps/server/data/models.json
 apps/server/data/users.json
 apps/server/data/metrics.json
+apps/server/data/memory.json

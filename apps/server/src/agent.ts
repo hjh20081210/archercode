@@ -13,14 +13,14 @@
 import type { AgentEvent, Session } from "@archercode/shared";
 import { appendAgentEvent, genId, getState } from "./store.js";
 import { baseRepoDir, ensureTaskWorktree } from "./worktrees.js";
-import { analyzeImage, generateImage, gitDiff, httpFetch, listFiles, readFile, runCommand, searchFiles, webSearch, writeFile } from "./tools.js";
+import { analyzeImage, browserScreenshot, generateImage, getTime, gitDiff, httpFetch, listFiles, memorySave, memorySearch, readDocument, readFile, runCommand, searchFiles, sqlQuery, textToSpeech, transcribeAudio, webSearch, writeFile } from "./tools.js";
 import fs from "node:fs";
 import path from "node:path";
 import { resolveModel, type ResolvedModel } from "./models.js";
 import { recordToolCall, recordModel } from "./metrics.js";
 
 export type AdapterName = "mock" | "local" | "openai" | "anthropic";
-type ToolName = "list_files" | "read_file" | "write_file" | "run_command" | "git_diff" | "search_files" | "http_fetch" | "web_search" | "analyze_image" | "generate_image";
+type ToolName = "list_files" | "read_file" | "write_file" | "run_command" | "git_diff" | "search_files" | "http_fetch" | "web_search" | "analyze_image" | "generate_image" | "read_document" | "sql_query" | "memory_save" | "memory_search" | "transcribe_audio" | "text_to_speech" | "browser_screenshot" | "get_time";
 
 export function getAdapter(): AdapterName {
   const a = (process.env.AGENT_ADAPTER ?? "mock").toLowerCase();
@@ -39,6 +39,14 @@ const NEEDS_APPROVAL: Record<ToolName, boolean> = {
   web_search: false,
   analyze_image: false,
   generate_image: false,
+  read_document: false,
+  sql_query: false,
+  memory_save: false,
+  memory_search: false,
+  transcribe_audio: false,
+  text_to_speech: false,
+  browser_screenshot: false,
+  get_time: false,
 };
 
 interface ToolCall {
@@ -108,6 +116,22 @@ async function executeTool(workDir: string, call: ToolCall): Promise<string> {
       return await webSearch(String(call.args.query ?? ""), Number(call.args.maxResults ?? 5));
     case "generate_image":
       return await generateImage(String(call.args.prompt ?? ""), String(call.args.size ?? "1024x1024"));
+    case "read_document":
+      return await readDocument(workDir, String(call.args.path ?? ""), Number(call.args.maxLength ?? 6000));
+    case "sql_query":
+      return await sqlQuery(workDir, String(call.args.path ?? ""), String(call.args.query ?? ""));
+    case "memory_save":
+      return memorySave(String(call.args.text ?? ""), Array.isArray(call.args.tags) ? (call.args.tags as string[]) : []);
+    case "memory_search":
+      return memorySearch(String(call.args.query ?? ""), call.args.tag as string | undefined, Number(call.args.max ?? 10));
+    case "transcribe_audio":
+      return await transcribeAudio(workDir, { path: call.args.path as string | undefined, url: call.args.url as string | undefined }, String(call.args.language ?? "zh"));
+    case "text_to_speech":
+      return await textToSpeech(workDir, String(call.args.text ?? ""), String(call.args.voice ?? "alloy"));
+    case "browser_screenshot":
+      return await browserScreenshot(workDir, String(call.args.url ?? ""), call.args.fullPage !== false);
+    case "get_time":
+      return getTime(call.args.timezone as string | undefined);
     case "analyze_image":
       return await analyzeImage(workDir, { path: call.args.path as string | undefined, url: call.args.url as string | undefined }, String(call.args.question ?? "详细描述这张图片的内容"));
     default:
@@ -154,6 +178,14 @@ const TOOL_DEFS: { name: ToolName; description: string; params: Record<string, u
   { name: "http_fetch", description: "抓取网页并转为纯文本（含正文提取）", params: { type: "object", properties: { url: { type: "string" }, maxLength: { type: "number" } }, required: ["url"] } },
   { name: "web_search", description: "联网搜索（免 Key）", params: { type: "object", properties: { query: { type: "string" }, maxResults: { type: "number" } }, required: ["query"] } },
   { name: "generate_image", description: "AI 生成图片（需在设置中配置 OpenAI 兼容生图模型）", params: { type: "object", properties: { prompt: { type: "string" }, size: { type: "string" } }, required: ["prompt"] } },
+  { name: "read_document", description: "读取办公文档为纯文本：PDF / DOCX / XLSX / PPTX / CSV", params: { type: "object", properties: { path: { type: "string" }, maxLength: { type: "number" } }, required: ["path"] } },
+  { name: "sql_query", description: "对工作区内 SQLite 数据库执行只读查询（上限 100 行）", params: { type: "object", properties: { path: { type: "string" }, query: { type: "string" } }, required: ["path", "query"] } },
+  { name: "memory_save", description: "保存长期记忆（跨会话，可带标签）", params: { type: "object", properties: { text: { type: "string" }, tags: { type: "array", items: { type: "string" } } }, required: ["text"] } },
+  { name: "memory_search", description: "检索长期记忆（关键词/标签）", params: { type: "object", properties: { query: { type: "string" }, tag: { type: "string" } } } },
+  { name: "transcribe_audio", description: "语音转文字（OpenAI 兼容 whisper；path 或 url）", params: { type: "object", properties: { path: { type: "string" }, url: { type: "string" }, language: { type: "string" } } } },
+  { name: "text_to_speech", description: "文字转语音，生成 mp3 保存到工作区", params: { type: "object", properties: { text: { type: "string" }, voice: { type: "string" } }, required: ["text"] } },
+  { name: "browser_screenshot", description: "网页截图（服务端需装 playwright）；截图后可用 analyze_image 理解", params: { type: "object", properties: { url: { type: "string" }, fullPage: { type: "boolean" } }, required: ["url"] } },
+  { name: "get_time", description: "当前时间（IANA 时区，默认 Asia/Shanghai）", params: { type: "object", properties: { timezone: { type: "string" } } } },
   { name: "analyze_image", description: "识图：用视觉模型理解图片（path 为工作区路径，或 url），未配置视觉模型时返回本地元信息", params: { type: "object", properties: { path: { type: "string" }, url: { type: "string" }, question: { type: "string" } } } },
 ];
 
