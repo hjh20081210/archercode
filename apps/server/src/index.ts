@@ -20,6 +20,7 @@ import { registerGithubRoutes } from "./github.js";
 import { registerAuthRoutes, getAuth } from "./auth.js";
 import { registerSandboxRoutes, sandboxMode } from "./sandbox.js";
 import { registerPrRoutes } from "./pr.js";
+import { registerModelRoutes, loadModels } from "./models.js";
 import { TerminalManager } from "./terminal.js";
 import { findDot, findSession, findTask, genId, getState, loadState, saveState } from "./store.js";
 
@@ -77,6 +78,11 @@ const terminals = new TerminalManager(
 // 每个 WS 连接持有的终端（断开时回收）
 const ownedTerminals = new Map<WebSocket, Set<string>>();
 
+// 实时在线状态（协作）
+const presence = new Map<WebSocket, { id: string; name: string }>();
+const presenceList = () => [...presence.values()].map(({ id, name }) => ({ id, name }));
+const broadcastPresence = () => broadcast({ type: "presence", users: presenceList() });
+
 function snapshot(): ServerMessage {
   return { type: "state", state: getState() };
 }
@@ -120,7 +126,30 @@ async function handleMessage(msg: ClientMessage, ws?: WebSocket): Promise<void> 
     }
     case "agent.prompt": {
       const s = findSession(msg.sessionId);
-      if (s && msg.text.trim()) runPrompt(s, msg.text, broadcastAgentEvent);
+      if (s && msg.text.trim()) {
+        if (msg.modelId !== undefined) {
+          s.modelId = msg.modelId || undefined;
+          saveState();
+        }
+        runPrompt(s, msg.text, broadcastAgentEvent);
+      }
+      break;
+    }
+    case "presence.join": {
+      if (ws) {
+        const prev = presence.get(ws);
+        presence.set(ws, { id: prev?.id ?? genId("peer"), name: msg.name.trim().slice(0, 24) || "访客" });
+        broadcastPresence();
+      }
+      break;
+    }
+    case "task.comment": {
+      const t = findTask(msg.taskId);
+      if (t && msg.text.trim()) {
+        const author = (ws && presence.get(ws)?.name) || getAuth()?.login || "访客";
+        (t.comments ??= []).push({ id: genId("cmt"), author, text: msg.text.trim().slice(0, 500), ts: Date.now() });
+        saveState();
+      }
       break;
     }
     case "agent.stop": {
@@ -220,6 +249,7 @@ async function handleMessage(msg: ClientMessage, ws?: WebSocket): Promise<void> 
 wss.on("connection", (ws) => {
   clients.add(ws);
   send(ws, snapshot());
+  send(ws, { type: "presence", users: presenceList() });
 
   ws.on("message", (raw) => {
     void (async () => {
@@ -237,6 +267,8 @@ wss.on("connection", (ws) => {
 
   ws.on("close", () => {
     clients.delete(ws);
+    presence.delete(ws);
+    broadcastPresence();
     const owned = ownedTerminals.get(ws);
     if (owned) {
       for (const id of owned) terminals.close(id);
@@ -252,6 +284,8 @@ registerAuthRoutes(app);
 registerGithubRoutes(app, broadcastState);
 registerSandboxRoutes(app, broadcastState);
 registerPrRoutes(app, broadcastState);
+registerModelRoutes(app);
+loadModels();
 
 // Dots 心跳
 startDotsRuntime(broadcastDotEvent);

@@ -77,6 +77,18 @@ Agent 在项目工作区内执行真实工具：
 - **GitHub Actions 集成**：`POST /api/github/dispatch {repo, workflowId, ref, inputs}` 手动触发仓库 workflow。
 - 前置：项目已绑定仓库、工作区已开通、已连接 GitHub。
 
+## BYOK 多模型与协作（Phase 5）
+
+**模型（BYOK）**
+- 顶栏设置（✳ 图标）→「模型与设置」：添加 OpenAI 兼容端点（OpenAI / Ollama / OpenRouter / vLLM…）或 Anthropic，填 Base URL、模型 ID、API Key（本地 Ollama 可留空），支持「测试」连通、编辑、删除。
+- Key 仅存服务端 `data/models.json`（gitignore，接口脱敏显示）。
+- CLI 输入栏模型下拉可随时切换；任务会话记住选择（`session.modelId`）；内置 `Mock（模拟）` 与 `Local（真实工具，无需 API）` 开箱即用。
+- 解析顺序：会话选择 > 内置 > 环境变量 `AGENT_ADAPTER`。
+
+**实时协作**
+- 在线状态：连接后自动广播，顶栏显示协作者头像（多端同屏）。
+- 任务评论：看板任务卡「💬 评论」展开，回车发送，实时同步到所有端。
+
 ## 多端互通
 
 服务端是唯一状态源（`apps/server/data/state.json` 持久化），所有客户端经 WebSocket 收发全量状态 + 增量事件：
@@ -93,7 +105,7 @@ Agent 在项目工作区内执行真实工具：
 - Phase 2 ✅ Agent 真实工具执行（list/read/write/run/git_diff + 审批门控 + LLM 工具循环）、PTY 真终端（CLI 双 Tab）
 - Phase 3 🔶 Tauri 发布流水线（`.github/workflows/release.yml`：tag 触发三平台构建）+ 壳配置就绪 → 待 Rust 环境实机验证、推送通知
 - Phase 4 ✅ 每任务独立 git worktree 并行执行、自动创建 PR、GitHub Actions dispatch
-- Phase 5 BYOK 多模型、团队协作
+- Phase 5 ✅ BYOK 多模型（OpenAI 兼容 / Anthropic，连通测试，会话级选择）、在线状态、任务评论 → 后续：角色权限、共享终端、团队计量
 
 ## License
 

@@ -16,6 +16,7 @@ import { baseRepoDir, ensureTaskWorktree } from "./worktrees.js";
 import { gitDiff, listFiles, readFile, runCommand, writeFile } from "./tools.js";
 import fs from "node:fs";
 import path from "node:path";
+import { resolveModel, type ResolvedModel } from "./models.js";
 
 export type AdapterName = "mock" | "local" | "openai" | "anthropic";
 type ToolName = "list_files" | "read_file" | "write_file" | "run_command" | "git_diff";
@@ -167,12 +168,12 @@ function localTurn(step: number, workDir: string, prompt: string): Turn | null {
   }
 }
 
-async function openaiTurn(messages: unknown[]): Promise<Turn | null> {
-  const res = await fetch("https://api.openai.com/v1/chat/completions", {
+async function openaiTurn(m: ResolvedModel, messages: unknown[]): Promise<Turn | null> {
+  const res = await fetch(`${m.baseUrl.replace(/\/$/, "")}/chat/completions`, {
     method: "POST",
-    headers: { "content-type": "application/json", authorization: `Bearer ${process.env.OPENAI_API_KEY}` },
+    headers: { "content-type": "application/json", authorization: `Bearer ${m.apiKey ?? ""}` },
     body: JSON.stringify({
-      model: process.env.OPENAI_MODEL ?? "gpt-4o",
+      model: m.model,
       messages,
       tools: TOOL_DEFS.map((t) => ({ type: "function", function: { name: t.name, description: t.description, parameters: t.params } })),
       temperature: 0.2,
@@ -181,7 +182,7 @@ async function openaiTurn(messages: unknown[]): Promise<Turn | null> {
   if (!res.ok) throw new Error(`openai ${res.status}: ${await res.text()}`);
   const data = (await res.json()) as any;
   const msg = data.choices[0].message;
-  const calls: ToolCall[] = (msg.tool_calls ?? []).map((c: any) => ({
+  const calls: ToolCall[] = (msg["tool_calls"] ?? []).map((c: any) => ({
     id: c.id,
     name: c.function.name as ToolName,
     args: JSON.parse(c.function.arguments ?? "{}"),
@@ -189,16 +190,16 @@ async function openaiTurn(messages: unknown[]): Promise<Turn | null> {
   return { text: msg.content ?? undefined, calls };
 }
 
-async function anthropicTurn(messages: unknown[]): Promise<Turn | null> {
-  const res = await fetch("https://api.anthropic.com/v1/messages", {
+async function anthropicTurn(m: ResolvedModel, messages: unknown[]): Promise<Turn | null> {
+  const res = await fetch(`${m.baseUrl.replace(/\/$/, "")}/v1/messages`, {
     method: "POST",
     headers: {
       "content-type": "application/json",
-      "x-api-key": process.env.ANTHROPIC_API_KEY ?? "",
+      "x-api-key": m.apiKey ?? "",
       "anthropic-version": "2023-06-01",
     },
     body: JSON.stringify({
-      model: process.env.ANTHROPIC_MODEL ?? "claude-sonnet-4-5",
+      model: m.model,
       max_tokens: 2048,
       system: SYSTEM_PROMPT,
       tools: TOOL_DEFS.map((t) => ({ name: t.name, description: t.description, input_schema: t.params })),
@@ -232,10 +233,11 @@ async function realLoop(
     emit(ev(session.id, { kind: "error", title: "需先开通工作区", detail: "请在 IDE 模式绑定仓库并开通工作区后再执行真实工具。" }));
     return;
   }
-  const adapter = getAdapter();
+  const m = resolveModel(session.modelId);
+  const adapter = m.adapter;
   const autoApprove = (process.env.AGENT_AUTO_APPROVE ?? "") === "true";
-  emit(ev(session.id, { kind: "message", title: "▸ 用户目标", detail: prompt, meta: { workDir, adapter } }));
-  emit(ev(session.id, { kind: "phase", phase: "planning", title: "规划中…", meta: { adapter } }));
+  emit(ev(session.id, { kind: "message", title: "▸ 用户目标", detail: prompt, meta: { workDir, adapter: m.label, model: m.model } }));
+  emit(ev(session.id, { kind: "phase", phase: "planning", title: "规划中…", meta: { adapter: m.label } }));
 
   let messages: unknown[];
   if (adapter === "openai") {
@@ -257,8 +259,8 @@ async function realLoop(
         adapter === "local"
           ? localTurn(step, workDir, prompt)
           : adapter === "openai"
-            ? await openaiTurn(messages)
-            : await anthropicTurn(messages);
+            ? await openaiTurn(m, messages)
+            : await anthropicTurn(m, messages);
     } catch (err: any) {
       emit(ev(session.id, { kind: "error", title: "LLM 调用失败", detail: String(err?.message ?? err) }));
       return;
@@ -269,7 +271,7 @@ async function realLoop(
       return;
     }
 
-    if (step === 0) emit(ev(session.id, { kind: "phase", phase: "acting", title: "执行中…", meta: { adapter } }));
+    if (step === 0) emit(ev(session.id, { kind: "phase", phase: "acting", title: "执行中…", meta: { adapter: m.label } }));
     if (turn.text) emit(ev(session.id, { kind: "message", title: "思考", detail: turn.text }));
 
     for (const call of turn.calls) {
@@ -373,7 +375,7 @@ export function runPrompt(session: Session, prompt: string, broadcast: (e: Agent
 
   void (async () => {
     try {
-      await (getAdapter() === "mock" ? mockLoop(session, prompt, emit, ctrl) : realLoop(session, prompt, emit, ctrl));
+      await (resolveModel(session.modelId).adapter === "mock" ? mockLoop(session, prompt, emit, ctrl) : realLoop(session, prompt, emit, ctrl));
     } catch (err: any) {
       if (err?.name === "AbortError") {
         emit(ev(session.id, { kind: "error", title: "⏹ 已停止（用户中断）" }));

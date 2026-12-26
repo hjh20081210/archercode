@@ -3,6 +3,7 @@ import type { Mode, TaskStatus } from "@archercode/shared";
 import { useWorkspace } from "./lib/ws";
 import { api } from "./lib/api";
 import { GitHubModal } from "./components/GitHubModal";
+import { SettingsModal } from "./components/SettingsModal";
 import { CliMode } from "./modes/CliMode";
 import { IdeMode } from "./modes/IdeMode";
 import { WorkflowMode } from "./modes/WorkflowMode";
@@ -47,10 +48,34 @@ export default function App() {
   const [newRepo, setNewRepo] = useState("");
   const [user, setUser] = useState<string | null>(null);
   const [ghOpen, setGhOpen] = useState(false);
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [peers, setPeers] = useState<{ id: string; name: string }[]>([]);
+  const [models, setModels] = useState<{ id: string; name: string }[]>([]);
 
   useEffect(() => {
     api<{ user: string | null }>("/api/auth/config").then((c) => setUser(c.user)).catch(() => undefined);
+    api<{ selectable: { id: string; name: string }[] }>("/api/models")
+      .then((r) => setModels(r.selectable ?? []))
+      .catch(() => undefined);
   }, []);
+
+  // 实时协作：在线列表
+  const { onEvent, send: rawSend } = useWorkspace();
+  useEffect(
+    () => {
+      const unsub = onEvent((msg) => {
+        if (msg.type === "presence") setPeers(msg.users);
+      });
+      return () => {
+        unsub();
+      };
+    },
+    [onEvent]
+  );
+  useEffect(() => {
+    if (!connected) return;
+    rawSend({ type: "presence.join", name: user ?? `访客-${Math.floor(Math.random() * 90 + 10)}` });
+  }, [connected, user, rawSend]);
 
   const projects = state?.projects ?? [];
   const sessions = state?.sessions ?? [];
@@ -111,7 +136,7 @@ export default function App() {
         <button className="rail-btn" title={user ? `GitHub · ${user}` : "连接 GitHub"} onClick={() => setGhOpen(true)}>
           <Icon d={ICONS.github} />
         </button>
-        <button className="rail-btn" title="设置"><Icon d={ICONS.settings} /></button>
+        <button className="rail-btn" title="模型与设置" onClick={() => setSettingsOpen(true)}><Icon d={ICONS.settings} /></button>
         <div className="rail-spacer" />
         <div className="rail-avatar" title={user ?? "本地工作区"} onClick={() => setGhOpen(true)} style={{ cursor: "pointer" }}>
           {user ? user[0]?.toUpperCase() : "L"}
@@ -202,6 +227,16 @@ export default function App() {
 
           <div className="flex-1" />
 
+          {/* 协作：在线头像 */}
+          {peers.length > 0 && (
+            <div className="flex items-center -space-x-1.5">
+              {peers.slice(0, 4).map((p) => (
+                <span key={p.id} className="peer-avatar" title={p.name}>{p.name[0]?.toUpperCase()}</span>
+              ))}
+              {peers.length > 4 && <span className="peer-avatar">+{peers.length - 4}</span>}
+            </div>
+          )}
+
           {/* 外观 */}
           <div className="relative">
             <button
@@ -234,7 +269,11 @@ export default function App() {
                   projectId={currentProjectId!}
                   events={cliSession.events}
                   running={running}
-                  onPrompt={(text) => send({ type: "agent.prompt", sessionId: cliSession.id, text })}
+                  models={models}
+                  currentModelId={cliSession.modelId}
+                  onPrompt={(text, modelId) =>
+                    send({ type: "agent.prompt", sessionId: cliSession.id, text, modelId: modelId || undefined })
+                  }
                   onStop={() => send({ type: "agent.stop", sessionId: cliSession.id })}
                   onApprove={(toolCallId, approve) => send({ type: "agent.approve", sessionId: cliSession.id, toolCallId, approve })}
                 />
@@ -255,6 +294,7 @@ export default function App() {
                 sessions={taskSessions.map((s) => ({ id: s.id, taskId: s.taskId, events: s.events }))}
                 onMove={(taskId, status: TaskStatus) => send({ type: "task.move", taskId, status })}
                 onRun={(title) => send({ type: "workflow.run", projectId: currentProjectId, title })}
+                onComment={(taskId, text) => send({ type: "task.comment", taskId, text })}
               />
             </div>
           )}
@@ -272,6 +312,7 @@ export default function App() {
       </main>
 
       <GitHubModal open={ghOpen} onClose={() => setGhOpen(false)} user={user} onUserChange={setUser} />
+      <SettingsModal open={settingsOpen} onClose={() => setSettingsOpen(false)} />
     </div>
   );
 }

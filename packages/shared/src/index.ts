@@ -25,6 +25,13 @@ export interface AgentEvent {
 
 export type TaskStatus = "todo" | "in_progress" | "review" | "done";
 
+export interface TaskComment {
+  id: string;
+  author: string;
+  text: string;
+  ts: number;
+}
+
 export interface Task {
   id: string;
   projectId: string;
@@ -35,6 +42,24 @@ export interface Task {
   prUrl?: string;
   prNumber?: number;
   branch?: string;
+  comments?: TaskComment[];
+}
+
+/** BYOK 模型提供方配置 */
+export interface ModelProvider {
+  id: string;
+  name: string;
+  type: "openai-compatible" | "anthropic" | "local" | "mock";
+  baseUrl?: string;
+  model: string;
+  /** 仅服务端使用；接口返回时脱敏 */
+  apiKey?: string;
+  createdAt: number;
+}
+
+export interface PresenceUser {
+  id: string;
+  name: string;
 }
 
 export type DotStatus = "idle" | "thinking" | "working" | "blocked" | "celebrating";
@@ -84,6 +109,8 @@ export interface Session {
   projectId: string;
   mode: Mode;
   taskId?: string;
+  /** 本会话选用的 BYOK 模型（空 = 服务端默认） */
+  modelId?: string;
   createdAt: number;
   events: AgentEvent[];
 }
@@ -99,9 +126,11 @@ export type ClientMessage =
   | { type: "project.create"; name: string; repo?: string }
   | { type: "session.create"; projectId: string; mode: Mode; taskId?: string }
   | { type: "session.switch-mode"; sessionId: string; mode: Mode }
-  | { type: "agent.prompt"; sessionId: string; text: string }
+  | { type: "agent.prompt"; sessionId: string; text: string; modelId?: string }
   | { type: "agent.stop"; sessionId: string }
   | { type: "agent.approve"; sessionId: string; toolCallId: string; approve: boolean }
+  | { type: "presence.join"; name: string }
+  | { type: "task.comment"; taskId: string; text: string }
   | { type: "terminal.open"; projectId: string; cols?: number; rows?: number }
   | { type: "terminal.input"; terminalId: string; data: string }
   | { type: "terminal.resize"; terminalId: string; cols: number; rows: number }
@@ -120,6 +149,7 @@ export type ServerMessage =
   | { type: "terminal.opened"; terminalId: string }
   | { type: "terminal.output"; terminalId: string; data: string }
   | { type: "terminal.exit"; terminalId: string; code: number }
+  | { type: "presence"; users: PresenceUser[] }
   | { type: "error"; message: string };
 
 export const MODE_LABELS: Record<Mode, string> = {

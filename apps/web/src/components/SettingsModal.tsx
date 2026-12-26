@@ -1,0 +1,147 @@
+import { useEffect, useState } from "react";
+import type { ModelProvider } from "@archercode/shared";
+import { api } from "../lib/api";
+
+interface Props {
+  open: boolean;
+  onClose: () => void;
+}
+
+interface Form {
+  name: string;
+  type: ModelProvider["type"];
+  baseUrl: string;
+  model: string;
+  apiKey: string;
+}
+
+const EMPTY: Form = { name: "", type: "openai-compatible", baseUrl: "https://api.openai.com/v1", model: "gpt-4o", apiKey: "" };
+
+/** 设置：BYOK 多模型管理（OpenAI 兼容 / Anthropic），含连通性测试 */
+export function SettingsModal({ open, onClose }: Props) {
+  const [providers, setProviders] = useState<ModelProvider[]>([]);
+  const [form, setForm] = useState<Form>(EMPTY);
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [test, setTest] = useState<Record<string, string>>({});
+
+  const load = () =>
+    api<{ providers: ModelProvider[] }>("/api/models").then((r) => setProviders(r.providers ?? [])).catch(() => undefined);
+
+  useEffect(() => {
+    if (open) load();
+  }, [open]);
+
+  if (!open) return null;
+
+  const submit = async () => {
+    setBusy(true);
+    try {
+      await api("/api/models", { method: "POST", body: JSON.stringify({ ...form, id: editingId ?? undefined }) });
+      setForm(EMPTY);
+      setEditingId(null);
+      await load();
+    } catch {
+      /* ignore */
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const remove = async (id: string) => {
+    await api(`/api/models/${id}`, { method: "DELETE" });
+    await load();
+  };
+
+  const runTest = async (id: string) => {
+    setTest((t) => ({ ...t, [id]: "测试中…" }));
+    const r = await api<{ ok: boolean; detail: string }>(`/api/models/${id}/test`, { method: "POST" }).catch((e) => ({ ok: false, detail: e?.message ?? "失败" }));
+    setTest((t) => ({ ...t, [id]: (r.ok ? "✓ " : "✕ ") + r.detail }));
+  };
+
+  return (
+    <div className="modal-backdrop" onClick={onClose}>
+      <div className="modal card" style={{ width: "min(520px, calc(100vw - 32px))" }} onClick={(e) => e.stopPropagation()}>
+        <div className="mb-1 serif text-[18px]">模型与设置</div>
+        <p className="mb-4 text-[12px] leading-relaxed text-[var(--text-2)]">
+          BYOK：自带 API Key。支持 OpenAI 兼容端点（OpenAI / Ollama / OpenRouter / vLLM…）与 Anthropic。
+          Key 仅保存在服务端 <span className="mono">data/models.json</span>（gitignore）。
+        </p>
+
+        {/* 已配置 */}
+        <div className="space-y-1.5">
+          {providers.length === 0 && (
+            <div className="rounded-xl bg-[var(--bg-elev)] px-3 py-2.5 text-[12px] text-[var(--text-3)]">
+              尚未配置外部模型。CLI 模式默认可用内置 Mock（模拟）与 Local（真实工具，无需 API）。
+            </div>
+          )}
+          {providers.map((p) => (
+            <div key={p.id} className="flex items-center gap-2 rounded-xl bg-[var(--bg-elev)] px-3 py-2">
+              <div className="min-w-0 flex-1">
+                <div className="flex items-center gap-2">
+                  <span className="text-[13px] font-medium">{p.name}</span>
+                  <span className="pill st-idle">{p.type}</span>
+                </div>
+                <div className="mono truncate text-[10.5px] text-[var(--text-3)]">
+                  {p.model} · {p.baseUrl ?? "默认端点"} {p.apiKey ? `· ${p.apiKey}` : ""}
+                </div>
+              </div>
+              <button onClick={() => runTest(p.id)} className="btn btn-ghost btn-sm">测试</button>
+              <button
+                onClick={() => {
+                  setEditingId(p.id);
+                  setForm({ name: p.name, type: p.type, baseUrl: p.baseUrl ?? "", model: p.model, apiKey: "" });
+                }}
+                className="btn btn-ghost btn-sm"
+              >
+                编辑
+              </button>
+              <button onClick={() => remove(p.id)} className="btn btn-ghost btn-sm">删除</button>
+            </div>
+          ))}
+          {Object.entries(test).map(([id, msg]) => (
+            <div key={id} className={`px-1 text-[11px] ${msg.startsWith("✓") ? "text-[var(--ok)]" : "text-[var(--bad)]"}`}>{msg}</div>
+          ))}
+        </div>
+
+        <div className="pop-sep my-4" />
+
+        {/* 新增/编辑 */}
+        <div className="side-label mb-2">{editingId ? "编辑模型" : "添加模型"}</div>
+        <div className="grid grid-cols-2 gap-2">
+          <input className="input" placeholder="名称，如 GPT-4o" value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} />
+          <select className="input" value={form.type} onChange={(e) => setForm({ ...form, type: e.target.value as Form["type"] })}>
+            <option value="openai-compatible">OpenAI 兼容</option>
+            <option value="anthropic">Anthropic</option>
+          </select>
+          <input
+            className="input col-span-2"
+            placeholder="Base URL（如 https://api.openai.com/v1 或 http://localhost:11434/v1）"
+            value={form.baseUrl}
+            onChange={(e) => setForm({ ...form, baseUrl: e.target.value })}
+          />
+          <input className="input" placeholder="模型 ID，如 gpt-4o / qwen2.5-coder" value={form.model} onChange={(e) => setForm({ ...form, model: e.target.value })} />
+          <input
+            className="input"
+            type="password"
+            placeholder="API Key（Ollama 等本地可留空）"
+            value={form.apiKey}
+            onChange={(e) => setForm({ ...form, apiKey: e.target.value })}
+          />
+        </div>
+        <div className="mt-3 flex justify-end gap-2">
+          {editingId && (
+            <button onClick={() => { setEditingId(null); setForm(EMPTY); }} className="btn btn-ghost btn-sm">取消编辑</button>
+          )}
+          <button onClick={submit} disabled={busy || !form.model.trim() || !form.name.trim()} className="btn btn-ink btn-sm">
+            {busy ? "保存中…" : editingId ? "保存" : "添加"}
+          </button>
+        </div>
+
+        <p className="mt-3 text-[10.5px] leading-relaxed text-[var(--text-3)]">
+          提示：CLI 输入栏可随时切换模型；任务会话会记住上次选择。内置 Mock / Local 无需任何配置。
+        </p>
+      </div>
+    </div>
+  );
+}

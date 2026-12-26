@@ -9,7 +9,9 @@ interface Props {
   projectId: string;
   events: AgentEvent[];
   running: boolean;
-  onPrompt: (text: string) => void;
+  models: { id: string; name: string }[];
+  currentModelId?: string;
+  onPrompt: (text: string, modelId?: string) => void;
   onStop: () => void;
   onApprove: (toolCallId: string, approve: boolean) => void;
 }
@@ -17,10 +19,11 @@ interface Props {
 type Tab = "agent" | "shell";
 
 /** CLI 模式：Agent 对话（Plan/Act + 审批）与真实 PTY 终端双 Tab。 */
-export function CliMode({ projectId, events, running, onPrompt, onStop, onApprove }: Props) {
+export function CliMode({ projectId, events, running, models, currentModelId, onPrompt, onStop, onApprove }: Props) {
   const [tab, setTab] = useState<Tab>("agent");
   const [input, setInput] = useState("");
   const [decided, setDecided] = useState<Record<string, boolean>>({});
+  const [modelId, setModelId] = useState(currentModelId ?? "");
   const scrollRef = useRef<HTMLDivElement>(null);
   const shellRef = useRef<HTMLDivElement>(null);
   const termRef = useRef<Terminal | null>(null);
@@ -73,7 +76,7 @@ export function CliMode({ projectId, events, running, onPrompt, onStop, onApprov
 
   const submit = () => {
     if (!input.trim()) return;
-    onPrompt(input.trim());
+    onPrompt(input.trim(), modelId);
     setInput("");
   };
 
@@ -174,6 +177,17 @@ export function CliMode({ projectId, events, running, onPrompt, onStop, onApprov
 
           <div className="term-bar">
             <span className="term-caret">❯</span>
+            <select
+              className="model-select"
+              value={modelId}
+              onChange={(e) => setModelId(e.target.value)}
+              title="选择模型（BYOK）"
+            >
+              <option value="">默认</option>
+              {models.map((m) => (
+                <option key={m.id} value={m.id}>{m.name}</option>
+              ))}
+            </select>
             <input
               className="term-input"
               placeholder="描述你的目标…"

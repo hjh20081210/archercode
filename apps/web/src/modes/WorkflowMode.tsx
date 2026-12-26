@@ -10,6 +10,7 @@ interface Props {
   sessions: { id: string; taskId?: string; events: AgentEvent[] }[];
   onMove: (taskId: string, status: TaskStatus) => void;
   onRun: (title: string) => void;
+  onComment: (taskId: string, text: string) => void;
 }
 
 const COLUMNS: { status: TaskStatus; label: string; dot: string }[] = [
@@ -20,10 +21,12 @@ const COLUMNS: { status: TaskStatus; label: string; dot: string }[] = [
 ];
 
 /** Workflow 模式：任务看板 + Agent 执行（Codex 式云端任务），每任务独立 worktree，可自动创建 PR。 */
-export function WorkflowMode({ projectId, repo, tasks, sessions, onMove, onRun }: Props) {
+export function WorkflowMode({ projectId, repo, tasks, sessions, onMove, onRun, onComment }: Props) {
   const [title, setTitle] = useState("");
   const [prBusy, setPrBusy] = useState<Record<string, boolean>>({});
   const [prError, setPrError] = useState<Record<string, string>>({});
+  const [commentOpen, setCommentOpen] = useState<Record<string, boolean>>({});
+  const [commentText, setCommentText] = useState<Record<string, string>>({});
   const feedRef = useRef<HTMLDivElement>(null);
 
   const feed = sessions.flatMap((s) => s.events.slice(-4).map((e) => ({ ...e, key: s.id })));
@@ -116,6 +119,52 @@ export function WorkflowMode({ projectId, repo, tasks, sessions, onMove, onRun }
                     )
                   )}
                   {prError[t.id] && <div className="mt-1.5 text-[11px] text-[var(--bad)]">{prError[t.id]}</div>}
+
+                  {/* 协作评论 */}
+                  <div className="mt-2 border-t border-[var(--line)] pt-2">
+                    <button
+                      onClick={() => setCommentOpen((o) => ({ ...o, [t.id]: !o[t.id] }))}
+                      className="text-[11px] text-[var(--text-3)] hover:text-[var(--text)]"
+                    >
+                      💬 {(t.comments?.length ?? 0) > 0 ? `${t.comments!.length} 条评论` : "评论"}
+                    </button>
+                    {commentOpen[t.id] && (
+                      <div className="mt-1.5 space-y-1">
+                        {t.comments?.slice(-3).map((c) => (
+                          <div key={c.id} className="rounded-lg bg-[var(--bg-elev)] px-2 py-1 text-[11px] leading-relaxed">
+                            <span className="mr-1 font-medium text-[var(--accent-ink)]">{c.author}</span>
+                            <span className="text-[var(--text-2)]">{c.text}</span>
+                          </div>
+                        ))}
+                        <div className="flex gap-1">
+                          <input
+                            className="input flex-1"
+                            style={{ fontSize: 11.5, padding: "4px 8px" }}
+                            placeholder="写评论…"
+                            value={commentText[t.id] ?? ""}
+                            onChange={(e) => setCommentText((c) => ({ ...c, [t.id]: e.target.value }))}
+                            onKeyDown={(e) => {
+                              if (e.key === "Enter" && (commentText[t.id] ?? "").trim()) {
+                                onComment(t.id, commentText[t.id]!.trim());
+                                setCommentText((c) => ({ ...c, [t.id]: "" }));
+                              }
+                            }}
+                          />
+                          <button
+                            onClick={() => {
+                              if ((commentText[t.id] ?? "").trim()) {
+                                onComment(t.id, commentText[t.id]!.trim());
+                                setCommentText((c) => ({ ...c, [t.id]: "" }));
+                              }
+                            }}
+                            className="btn btn-ghost btn-sm"
+                          >
+                            发送
+                          </button>
+                        </div>
+                      </div>
+                    )}
+                  </div>
                 </div>
               ))}
               {colTasks.length === 0 && <div className="task-empty">拖入或创建任务</div>}
