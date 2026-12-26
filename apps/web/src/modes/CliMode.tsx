@@ -1,6 +1,5 @@
 import { useRef, useState } from "react";
-import "@xterm/xterm/css/xterm.css";
-import { AGENT_COLORS, useAutoScroll } from "../lib/ui";
+import { useAutoScroll } from "../lib/ui";
 import type { AgentEvent } from "@archercode/shared";
 
 interface Props {
@@ -13,8 +12,8 @@ interface Props {
 /** CLI 模式：Agent 事件流终端（Claude Code 式 Plan/Act 视图）。Phase 2 接入真实 PTY。 */
 export function CliMode({ events, running, onPrompt, onStop }: Props) {
   const [input, setInput] = useState("");
-  const boxRef = useRef<HTMLDivElement>(null);
-  useAutoScroll(boxRef, events.length);
+  const scrollRef = useRef<HTMLDivElement>(null);
+  useAutoScroll(scrollRef, events.length);
 
   const submit = () => {
     if (!input.trim()) return;
@@ -23,31 +22,75 @@ export function CliMode({ events, running, onPrompt, onStop }: Props) {
   };
 
   return (
-    <div className="flex h-full flex-col">
-      <div ref={boxRef} className="term-scroll flex-1 overflow-y-auto bg-[#0d1117] p-4 font-mono text-[13px] leading-relaxed">
+    <div className="term">
+      <div ref={scrollRef} className="term-scroll">
         {events.length === 0 && (
-          <div className="text-slate-500">
-            <div className="mb-2 text-violet-300">ArcherCode CLI · Agent 就绪</div>
-            <div>输入目标并回车，例如：给登录页加一个记住我功能，并补上测试</div>
-            <div className="mt-4 text-slate-600">提示：这是一个 Plan/Act 循环 —— Agent 先规划，再逐步执行工具调用，最后汇总 diff。</div>
+          <div className="term-hello">
+            <div className="mb-2 text-[var(--terminal-text)]">ArcherCode <span className="opacity-60">· Agent 就绪</span></div>
+            <div className="mb-1">描述你的目标，Agent 会先规划、再逐步执行工具调用，最后汇总变更。</div>
+            <div className="opacity-70">例如：给登录页加一个「记住我」功能，并补上测试</div>
           </div>
         )}
-        {events.map((e) => (
-          <div key={e.id} className={`mb-1 ${AGENT_COLORS[e.kind] ?? "text-slate-300"}`}>
-            {e.title && <span className="font-semibold">{e.title}</span>}
-            {e.title && e.detail && <span> — </span>}
-            {e.detail && <span className="text-slate-400">{e.detail}</span>}
-            {e.kind === "phase" && !e.detail && <span> {e.title}</span>}
-          </div>
-        ))}
-        {running && <div className="dot-blink text-violet-400">█ 执行中…</div>}
+        {events.map((e) => {
+          switch (e.kind) {
+            case "phase":
+              return (
+                <div key={e.id} className="ev ev-phase">
+                  {e.phase === "planning" && "◦ 规划"}
+                  {e.phase === "acting" && "◦ 执行"}
+                  {e.phase === "reviewing" && "◦ 审查"}
+                  {e.phase === "done" && "◦ 完成"}
+                </div>
+              );
+            case "plan-step":
+              return (
+                <div key={e.id} className="ev ev-plan">
+                  <span className="no">–</span> {e.title}
+                  {e.detail && <span className="d"> · {e.detail}</span>}
+                </div>
+              );
+            case "tool":
+              return (
+                <div key={e.id} className="ev ev-tool">
+                  <span className="gear">⚙</span>
+                  {e.title?.replace("⚙ ", "")}
+                  {e.detail && <span className="d"> · {e.detail}</span>}
+                </div>
+              );
+            case "diff":
+              return (
+                <div key={e.id} className="ev ev-diff">
+                  ± {e.title}
+                  {e.detail && <pre className="d mt-1 overflow-x-auto whitespace-pre-wrap">{e.detail}</pre>}
+                </div>
+              );
+            case "message":
+              return (
+                <div key={e.id} className="ev">
+                  <span className="t">{e.title}</span>
+                  {e.detail && <span className="d"> — {e.detail}</span>}
+                </div>
+              );
+            case "done":
+              return (
+                <div key={e.id} className="ev ev-done">
+                  ✓ {e.title}{e.detail && <span className="d"> · {e.detail}</span>}
+                </div>
+              );
+            case "error":
+              return <div key={e.id} className="ev ev-error">✕ {e.title}{e.detail && <span className="d"> · {e.detail}</span>}</div>;
+            default:
+              return null;
+          }
+        })}
+        {running && <div className="ev term-cursor mt-2">▍</div>}
       </div>
 
-      <div className="flex items-center gap-2 border-t border-slate-800 bg-[#111827] px-3 py-2">
-        <span className="text-emerald-400">❯</span>
+      <div className="term-bar">
+        <span className="term-caret">❯</span>
         <input
-          className="flex-1 bg-transparent text-slate-200 placeholder-slate-600 outline-none"
-          placeholder="描述你的目标…（Enter 发送 / Shift+Enter 换行）"
+          className="term-input"
+          placeholder="描述你的目标…"
           value={input}
           onChange={(e) => setInput(e.target.value)}
           onKeyDown={(e) => {
@@ -58,13 +101,15 @@ export function CliMode({ events, running, onPrompt, onStop }: Props) {
           }}
         />
         {running ? (
-          <button onClick={onStop} className="rounded bg-rose-500/20 px-3 py-1 text-sm text-rose-300 hover:bg-rose-500/30">
+          <button
+            onClick={onStop}
+            className="btn btn-sm"
+            style={{ background: "transparent", color: "var(--bad)", border: "1px solid var(--terminal-line)" }}
+          >
             停止
           </button>
         ) : (
-          <button onClick={submit} className="rounded bg-violet-500/30 px-3 py-1 text-sm text-violet-200 hover:bg-violet-500/40">
-            发送
-          </button>
+          <button className="send-btn" onClick={submit} title="发送">↵</button>
         )}
       </div>
     </div>

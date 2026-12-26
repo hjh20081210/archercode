@@ -33,11 +33,17 @@ cp .env.example .env
 ## 目录结构
 
 ```
-apps/server    Node.js 服务端：会话中枢、Agent Gateway、Dots Runtime、(Phase 2) 沙箱编排
+apps/server    Node.js 服务端：会话中枢、Agent Gateway、Dots Runtime、GitHub Service、(Phase 2) 沙箱编排
 apps/web       React + Vite + Tailwind 前端：四种模式视图、WebSocket 同步
 apps/desktop   Tauri 2 壳：桌面三平台 + iOS/Android 打包（Phase 3 启用）
 packages/shared 共享类型与 WS 协议
 ```
+
+## 界面设计
+
+视觉语言参照 Claude 桌面端 / OpenAI Codex / Trae：暖白纸感、衬线标题、发丝级分隔线、单一陶土色强调、克制的留白与圆角卡片。
+顶栏可切换三套背景主题：**暖白**（默认）/ **暖夜**（暖调深色）/ **墨黑**（Trae 式冷黑），偏好本地持久化。
+
 
 ## 多端互通
 
@@ -51,7 +57,7 @@ packages/shared 共享类型与 WS 协议
 ## 路线图
 
 - Phase 0 ✅ Monorepo 脚手架、四模式 UI、Agent Gateway（mock + LLM 规划适配器）、Dots Runtime
-- Phase 1 沙箱工作区容器编排（Docker）+ code-server 自动开通 + GitHub OAuth 仓库关联
+- Phase 1 🔶 GitHub 仓库关联（项目可绑定 GitHub 仓库、/api/github/info 元数据查询）→ 沙箱工作区容器编排 + code-server 自动开通 + OAuth
 - Phase 2 真实工具执行（文件读写 / 命令 / diff 回放）、PTY 终端
 - Phase 3 Tauri 桌面/移动端打包、推送通知
 - Phase 4 Workflow 并行沙箱任务、自动 PR、GitHub Actions 集成

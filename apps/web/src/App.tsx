@@ -6,35 +6,49 @@ import { IdeMode } from "./modes/IdeMode";
 import { WorkflowMode } from "./modes/WorkflowMode";
 import { DotsMode } from "./modes/DotsMode";
 
-const MODES: { id: Mode; icon: string; label: string; hint: string }[] = [
-  { id: "cli", icon: "⌨", label: "CLI", hint: "终端 Agent · Claude Code 式 Plan/Act" },
-  { id: "ide", icon: "🖥", label: "IDE", hint: "云端 VS Code · code-server" },
-  { id: "workflow", icon: "🧭", label: "Workflow", hint: "任务看板 · Codex 式派发" },
-  { id: "dots", icon: "🫧", label: "Dots", hint: "常驻自主 Agent · always-on" },
+const MODES: { id: Mode; label: string; hint: string }[] = [
+  { id: "cli", label: "CLI", hint: "终端 Agent · Plan/Act 循环" },
+  { id: "ide", label: "IDE", hint: "云端 VS Code · code-server" },
+  { id: "workflow", label: "Workflow", hint: "任务看板 · 一键派发给 Agent" },
+  { id: "dots", label: "Dots", hint: "常驻自主 Agent · always-on" },
 ];
 
-const THEMES: { id: string; label: string; swatch: string }[] = [
-  { id: "deep", label: "深空", swatch: "#0b0f19" },
-  { id: "aurora", label: "星云", swatch: "#241a4f" },
-  { id: "grid", label: "网格", swatch: "#1c2438" },
-  { id: "focus", label: "聚光", swatch: "#1d1740" },
+const THEMES = [
+  { id: "paper", label: "暖白", swatch: "#faf9f5", icon: "☀" },
+  { id: "night", label: "暖夜", swatch: "#262624", icon: "☾" },
+  { id: "ink", label: "墨黑", swatch: "#101014", icon: "◐" },
 ];
+
+function Icon({ d }: { d: string }) {
+  return (
+    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
+      <path d={d} />
+    </svg>
+  );
+}
+
+const ICONS = {
+  projects: "M4 6h16M4 12h10M4 18h7",
+  github: "M6 4v12m0 0a3 3 0 1 0 0 6 3 3 0 0 0 0-6Zm12-8a3 3 0 1 0 0 6 3 3 0 0 0 0-6Zm0 6a9 9 0 0 1-9 9",
+  settings: "M4 7h9m4 0h3M4 12h3m5 0h8M4 17h11m4 0h1",
+};
 
 export default function App() {
   const { state, connected, send } = useWorkspace();
   const [currentProjectId, setCurrentProjectId] = useState<string | null>(null);
   const [mode, setMode] = useState<Mode>("cli");
-  const [theme, setTheme] = useState(() => localStorage.getItem("archer.bg") ?? "deep");
+  const [theme, setTheme] = useState(() => localStorage.getItem("archer.theme") ?? "paper");
   const [themeMenu, setThemeMenu] = useState(false);
   const [sidebarOpen, setSidebarOpen] = useState(false);
+  const [creating, setCreating] = useState(false);
   const [newProject, setNewProject] = useState("");
+  const [newRepo, setNewRepo] = useState("");
 
   const projects = state?.projects ?? [];
   const sessions = state?.sessions ?? [];
   const tasks = state?.tasks ?? [];
   const dots = state?.dots ?? [];
 
-  // 项目兜底：当前项目失效时回落到第一个
   useEffect(() => {
     if (projects.length === 0) return;
     if (!currentProjectId || !projects.some((p) => p.id === currentProjectId)) {
@@ -42,7 +56,6 @@ export default function App() {
     }
   }, [projects, currentProjectId]);
 
-  // CLI 模式会话懒创建（每个项目每种模式一个会话，切换不丢上下文）
   const cliSession = sessions.find((s) => s.projectId === currentProjectId && s.mode === "cli");
   useEffect(() => {
     if (state && currentProjectId && mode === "cli" && !cliSession) {
@@ -58,14 +71,16 @@ export default function App() {
 
   const applyTheme = (t: string) => {
     setTheme(t);
-    localStorage.setItem("archer.bg", t);
+    localStorage.setItem("archer.theme", t);
     setThemeMenu(false);
   };
 
   const createProject = () => {
     if (!newProject.trim()) return;
-    send({ type: "project.create", name: newProject.trim() });
+    send({ type: "project.create", name: newProject.trim(), repo: newRepo.trim() || undefined });
     setNewProject("");
+    setNewRepo("");
+    setCreating(false);
   };
 
   const project = projects.find((p) => p.id === currentProjectId);
@@ -74,46 +89,52 @@ export default function App() {
     cliSession.events.length > 0 &&
     !["done", "error"].includes(cliSession.events[cliSession.events.length - 1].kind);
 
-  const createDot = (name: string | undefined, goal: string) =>
-    currentProjectId && send({ type: "dot.create", projectId: currentProjectId, name, goal });
-
   const projectTasks = tasks.filter((t) => t.projectId === currentProjectId);
   const projectDots = dots.filter((d) => d.projectId === currentProjectId);
   const taskSessions = sessions.filter((s) => s.taskId && s.projectId === currentProjectId);
+  const themeMeta = THEMES.find((t) => t.id === theme) ?? THEMES[0];
 
   return (
-    <div className={`theme-${theme} flex h-full overflow-hidden transition-colors duration-500`}>
-      {/* 侧边栏：项目 */}
-      <aside
-        className={`${sidebarOpen ? "fixed inset-y-0 left-0 z-40 flex" : "hidden md:flex"} w-60 shrink-0 flex-col border-r border-slate-800/60 bg-slate-950/70 backdrop-blur-xl`}
-      >
-        <div className="flex items-center justify-between px-4 py-4">
-          <div>
-            <div className="bg-gradient-to-r from-violet-300 via-fuchsia-300 to-pink-300 bg-clip-text text-lg font-bold tracking-tight text-transparent">
-              ArcherCode
-            </div>
-            <div className="text-[11px] text-slate-500">vibe coding · 多端 · 多模式</div>
+    <div className={`app-shell theme-${theme}`}>
+      {/* 图标导航栏 */}
+      <nav className="rail">
+        <div className="brand-glyph">A</div>
+        <button className="rail-btn active" title="项目"><Icon d={ICONS.projects} /></button>
+        <button className="rail-btn" title="GitHub（Phase 1）"><Icon d={ICONS.github} /></button>
+        <button className="rail-btn" title="设置"><Icon d={ICONS.settings} /></button>
+        <div className="rail-spacer" />
+        <div className="rail-avatar" title="本地工作区">L</div>
+      </nav>
+
+      {/* 项目侧栏 */}
+      <aside className={`sidebar ${sidebarOpen ? "" : "hidden-mobile"}`}>
+        <div className="side-head">
+          <span className="side-label">项目</span>
+          <button className="side-new" title="新建项目" onClick={() => setCreating((v) => !v)}>＋</button>
+        </div>
+
+        {creating && (
+          <div className="flex flex-col gap-1.5 px-3 pb-2">
+            <input
+              className="input"
+              autoFocus
+              placeholder="项目名称"
+              value={newProject}
+              onChange={(e) => setNewProject(e.target.value)}
+              onKeyDown={(e) => e.key === "Enter" && createProject()}
+            />
+            <input
+              className="input"
+              placeholder="GitHub 仓库（可选）hjh20081210/archercode"
+              value={newRepo}
+              onChange={(e) => setNewRepo(e.target.value)}
+              onKeyDown={(e) => e.key === "Enter" && createProject()}
+            />
+            <button onClick={createProject} className="btn btn-ink btn-sm">创建项目</button>
           </div>
-          <button onClick={() => setSidebarOpen(false)} className="text-slate-500 hover:text-slate-200 md:hidden">
-            ✕
-          </button>
-        </div>
+        )}
 
-        <div className="px-4 pb-2 text-[11px] font-medium uppercase tracking-wider text-slate-500">项目</div>
-        <div className="flex gap-1 px-3 pb-2">
-          <input
-            className="min-w-0 flex-1 rounded border border-slate-800 bg-slate-900/80 px-2 py-1.5 text-xs text-slate-200 outline-none focus:border-violet-500"
-            placeholder="新项目名"
-            value={newProject}
-            onChange={(e) => setNewProject(e.target.value)}
-            onKeyDown={(e) => e.key === "Enter" && createProject()}
-          />
-          <button onClick={createProject} className="rounded bg-slate-800 px-2 text-xs text-slate-300 hover:bg-slate-700">
-            +
-          </button>
-        </div>
-
-        <nav className="flex-1 space-y-1 overflow-y-auto px-3">
+        <div className="flex-1 space-y-0.5 overflow-y-auto px-2 pb-2">
           {projects.map((p) => (
             <button
               key={p.id}
@@ -121,76 +142,70 @@ export default function App() {
                 setCurrentProjectId(p.id);
                 setSidebarOpen(false);
               }}
-              className={`block w-full truncate rounded-lg px-3 py-2 text-left text-sm ${
-                p.id === currentProjectId ? "bg-violet-500/15 text-violet-200" : "text-slate-400 hover:bg-slate-800/60 hover:text-slate-200"
-              }`}
+              className={`side-item ${p.id === currentProjectId ? "active" : ""}`}
             >
-              <span className="mr-2">📁</span>
-              {p.name}
+              <span className="dot" />
+              <span className="flex min-w-0 flex-col">
+                <span className="side-name">{p.name}</span>
+                {p.repo && <span className="side-repo">{p.repo}</span>}
+              </span>
             </button>
           ))}
-          {projects.length === 0 && <div className="px-3 py-2 text-xs text-slate-600">等待连接服务端…</div>}
-        </nav>
+          {projects.length === 0 && (
+            <div className="px-3 py-2 text-xs text-[var(--text-3)]">等待连接服务端…</div>
+          )}
+        </div>
 
-        <div className="border-t border-slate-800/60 px-4 py-3 text-[11px] text-slate-600">
-          <div className="flex items-center gap-1.5">
-            <span className={`h-1.5 w-1.5 rounded-full ${connected ? "bg-emerald-400" : "bg-amber-400"} dot-blink`} />
-            {connected ? "已连接服务端" : "重连中…"}
-          </div>
-          <div className="mt-1.5 text-slate-700">github.com/hjh20081210/archercode</div>
+        <div className="flex items-center gap-2 border-t border-[var(--line)] px-4 py-3 text-[11px] text-[var(--text-3)]">
+          <span className={`status-dot ${connected ? "on" : "off"} dot-blink`} />
+          {connected ? "已连接" : "重连中…"}
         </div>
       </aside>
 
       {/* 主区域 */}
-      <main className="flex min-w-0 flex-1 flex-col">
-        <header className="flex items-center gap-2 border-b border-slate-800/60 bg-slate-950/40 px-3 py-2 backdrop-blur-md">
-          <button onClick={() => setSidebarOpen(true)} className="rounded p-1.5 text-slate-400 hover:bg-slate-800 md:hidden">
-            ☰
-          </button>
-          <div className="mr-2 min-w-0 truncate text-sm font-medium text-slate-300">
-            {project?.name ?? <span className="text-slate-600">未选择项目</span>}
+      <main className="main">
+        <header className="topbar">
+          <button className="icon-btn mobile-only" onClick={() => setSidebarOpen(true)}>☰</button>
+
+          <div className="title-block">
+            <h1 className="title">{project?.name ?? ""}</h1>
+            {project?.repo && (
+              <a className="repo-link" href={`https://github.com/${project.repo}`} target="_blank" rel="noreferrer">
+                ↗ {project.repo}
+              </a>
+            )}
           </div>
 
+          <div className="flex-1" />
+
           {/* 模式切换 */}
-          <div className="flex flex-1 items-center gap-1 overflow-x-auto rounded-xl bg-slate-900/70 p-1">
+          <div className="segmented">
             {MODES.map((m) => (
-              <button
-                key={m.id}
-                onClick={() => switchMode(m.id)}
-                title={m.hint}
-                className={`flex shrink-0 items-center gap-1.5 rounded-lg px-3 py-1.5 text-sm transition ${
-                  mode === m.id
-                    ? "bg-slate-700/80 text-white shadow"
-                    : "text-slate-400 hover:bg-slate-800/70 hover:text-slate-200"
-                }`}
-              >
-                <span>{m.icon}</span>
+              <button key={m.id} onClick={() => switchMode(m.id)} title={m.hint} className={`seg-btn ${mode === m.id ? "active" : ""}`}>
                 <span className="max-sm:hidden">{m.label}</span>
+                <span className="sm:hidden">{m.label.slice(0, 3)}</span>
               </button>
             ))}
           </div>
 
-          {/* 背景模式选择 */}
-          <div className="relative shrink-0">
+          <div className="flex-1" />
+
+          {/* 外观 */}
+          <div className="relative">
             <button
+              className="icon-btn"
+              title="界面外观"
               onClick={() => setThemeMenu((v) => !v)}
-              title="UI 背景模式"
-              className="rounded-lg bg-slate-900/70 px-2.5 py-1.5 text-sm text-slate-400 hover:bg-slate-800 hover:text-slate-200"
             >
-              🎨 背景
+              {themeMeta.icon}
             </button>
             {themeMenu && (
-              <div className="absolute right-0 z-30 mt-1.5 w-36 rounded-xl border border-slate-800 bg-slate-950/95 p-1.5 shadow-2xl backdrop-blur-xl">
+              <div className="pop">
                 {THEMES.map((t) => (
-                  <button
-                    key={t.id}
-                    onClick={() => applyTheme(t.id)}
-                    className={`flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-sm ${
-                      theme === t.id ? "bg-violet-500/20 text-violet-200" : "text-slate-400 hover:bg-slate-800 hover:text-slate-200"
-                    }`}
-                  >
-                    <span className="h-3 w-3 rounded-full border border-white/20" style={{ background: t.swatch }} />
-                    {t.label}
+                  <button key={t.id} onClick={() => applyTheme(t.id)} className={`pop-item ${theme === t.id ? "active" : ""}`}>
+                    <span className="swatch" style={{ background: t.swatch }} />
+                    <span className="flex-1 text-left">{t.label}</span>
+                    <span className="muted text-xs">{t.icon}</span>
                   </button>
                 ))}
               </div>
@@ -198,36 +213,42 @@ export default function App() {
           </div>
         </header>
 
-        {/* 当前模式视图 */}
-        <div className="min-h-0 flex-1">
+        {/* 模式视图 */}
+        <div className="content">
           {mode === "cli" &&
             (cliSession ? (
-              <CliMode
-                events={cliSession.events}
-                running={running}
-                onPrompt={(text) => send({ type: "agent.prompt", sessionId: cliSession.id, text })}
-                onStop={() => send({ type: "agent.stop", sessionId: cliSession.id })}
-              />
+              <div className="content-pad">
+                <CliMode
+                  events={cliSession.events}
+                  running={running}
+                  onPrompt={(text) => send({ type: "agent.prompt", sessionId: cliSession.id, text })}
+                  onStop={() => send({ type: "agent.stop", sessionId: cliSession.id })}
+                />
+              </div>
             ) : (
-              <div className="flex h-full items-center justify-center text-slate-600">正在建立 CLI 会话…</div>
+              <div className="flex h-full items-center justify-center text-[var(--text-3)]">正在建立 CLI 会话…</div>
             ))}
           {mode === "ide" && <IdeMode />}
           {mode === "workflow" && currentProjectId && (
-            <WorkflowMode
-              projectId={currentProjectId}
-              tasks={projectTasks}
-              sessions={taskSessions.map((s) => ({ id: s.id, taskId: s.taskId, events: s.events }))}
-              onMove={(taskId, status: TaskStatus) => send({ type: "task.move", taskId, status })}
-              onRun={(title) => send({ type: "workflow.run", projectId: currentProjectId, title })}
-            />
+            <div className="content-pad">
+              <WorkflowMode
+                projectId={currentProjectId}
+                tasks={projectTasks}
+                sessions={taskSessions.map((s) => ({ id: s.id, taskId: s.taskId, events: s.events }))}
+                onMove={(taskId, status: TaskStatus) => send({ type: "task.move", taskId, status })}
+                onRun={(title) => send({ type: "workflow.run", projectId: currentProjectId, title })}
+              />
+            </div>
           )}
           {mode === "dots" && (
-            <DotsMode
-              dots={projectDots}
-              onCreate={createDot}
-              onFeedback={(dotId, text) => send({ type: "dot.feedback", dotId, text })}
-              onToggle={(dotId, active) => send({ type: "dot.set-active", dotId, active })}
-            />
+            <div className="content-pad">
+              <DotsMode
+                dots={projectDots}
+                onCreate={(name, goal) => send({ type: "dot.create", projectId: currentProjectId!, name, goal })}
+                onFeedback={(dotId, text) => send({ type: "dot.feedback", dotId, text })}
+                onToggle={(dotId, active) => send({ type: "dot.set-active", dotId, active })}
+              />
+            </div>
           )}
         </div>
       </main>

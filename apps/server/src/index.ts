@@ -16,6 +16,7 @@ import type {
 } from "@archercode/shared";
 import { getAdapter, runPrompt, stopRun } from "./agent.js";
 import { applyFeedback, createDot, ensureDemoDot, startDotsRuntime } from "./dots.js";
+import { registerGithubRoutes } from "./github.js";
 import { findDot, findSession, findTask, genId, getState, loadState, saveState } from "./store.js";
 
 const PORT = Number(process.env.PORT ?? 8080);
@@ -28,6 +29,8 @@ app.get("/api/health", async () => ({
   projects: getState().projects.length,
   dots: getState().dots.length,
 }));
+
+registerGithubRoutes(app);
 
 const server = app.server as http.Server;
 const wss = new WebSocketServer({ server, path: "/ws" });
