@@ -26,7 +26,7 @@ export function useWorkspace() {
       };
       ws.onmessage = (raw) => {
         try {
-          const msg = JSON.parse(String(raw)) as ServerMessage;
+          const msg = JSON.parse(String(raw.data)) as ServerMessage;
           if (msg.type === "state") setState(msg.state);
           for (const fn of listenersRef.current) fn(msg);
         } catch {
