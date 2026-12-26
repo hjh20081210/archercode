@@ -31,6 +31,10 @@ export interface Task {
   title: string;
   status: TaskStatus;
   sessionId?: string;
+  /** 自动创建 PR 后回填 */
+  prUrl?: string;
+  prNumber?: number;
+  branch?: string;
 }
 
 export type DotStatus = "idle" | "thinking" | "working" | "blocked" | "celebrating";

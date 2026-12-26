@@ -19,6 +19,7 @@ import { applyFeedback, createDot, ensureDemoDot, startDotsRuntime } from "./dot
 import { registerGithubRoutes } from "./github.js";
 import { registerAuthRoutes, getAuth } from "./auth.js";
 import { registerSandboxRoutes, sandboxMode } from "./sandbox.js";
+import { registerPrRoutes } from "./pr.js";
 import { TerminalManager } from "./terminal.js";
 import { findDot, findSession, findTask, genId, getState, loadState, saveState } from "./store.js";
 
@@ -250,6 +251,7 @@ const broadcastState = () => broadcast({ type: "state", state: getState() });
 registerAuthRoutes(app);
 registerGithubRoutes(app, broadcastState);
 registerSandboxRoutes(app, broadcastState);
+registerPrRoutes(app, broadcastState);
 
 // Dots 心跳
 startDotsRuntime(broadcastDotEvent);

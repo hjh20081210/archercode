@@ -70,6 +70,13 @@ Agent 在项目工作区内执行真实工具：
 - 适配器：`mock`（离线模拟）/ `local`（真实工具确定性演示，无需 LLM）/ `openai` / `anthropic`（真实 LLM 工具调用循环）。
 - 所有路径限制在项目工作区内（拒绝 `..` 逃逸）；需先在 IDE 模式开通工作区。
 
+## 并行工作流与自动 PR（Phase 4）
+
+- **每任务独立 git worktree**：派发的任务各自在 `data/workspaces/<projectId>/wt/<taskId>` 的独立 worktree 中执行，多个 Agent 并行互不覆盖（与 Claude Code 的 worktree 并行模式一致）。
+- **自动创建 PR**：任务完成进入「待审」后，看板点「创建 PR」→ 提交 worktree 变更 → 推送分支 `archercode/<taskId>` → GitHub API 创建 PR → 任务转「完成」并显示 PR 链接。
+- **GitHub Actions 集成**：`POST /api/github/dispatch {repo, workflowId, ref, inputs}` 手动触发仓库 workflow。
+- 前置：项目已绑定仓库、工作区已开通、已连接 GitHub。
+
 ## 多端互通
 
 服务端是唯一状态源（`apps/server/data/state.json` 持久化），所有客户端经 WebSocket 收发全量状态 + 增量事件：
@@ -84,8 +91,8 @@ Agent 在项目工作区内执行真实工具：
 - Phase 0 ✅ Monorepo 脚手架、四模式 UI、Agent Gateway（mock + LLM 规划适配器）、Dots Runtime
 - Phase 1 ✅ GitHub 登录（PAT + OAuth）、仓库列表与绑定、clone 到沙箱工作区、Docker code-server 自动开通回填
 - Phase 2 ✅ Agent 真实工具执行（list/read/write/run/git_diff + 审批门控 + LLM 工具循环）、PTY 真终端（CLI 双 Tab）
-- Phase 3 Tauri 桌面/移动端打包、推送通知
-- Phase 4 Workflow 并行沙箱任务、自动 PR、GitHub Actions 集成
+- Phase 3 🔶 Tauri 发布流水线（`.github/workflows/release.yml`：tag 触发三平台构建）+ 壳配置就绪 → 待 Rust 环境实机验证、推送通知
+- Phase 4 ✅ 每任务独立 git worktree 并行执行、自动创建 PR、GitHub Actions dispatch
 - Phase 5 BYOK 多模型、团队协作
 
 ## License

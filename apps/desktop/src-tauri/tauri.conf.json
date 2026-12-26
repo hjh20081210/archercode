@@ -4,9 +4,9 @@
   "version": "0.1.0",
   "identifier": "dev.archercode.app",
   "build": {
-    "beforeDevCommand": "npm run dev -w apps/web -- --host",
+    "beforeDevCommand": "npm --prefix ../.. run dev -w apps/web -- --host",
     "devUrl": "http://localhost:5173",
-    "beforeBuildCommand": "npm run build -w apps/web",
+    "beforeBuildCommand": "npm --prefix ../.. run build -w apps/web",
     "frontendDist": "../../web/dist"
   },
   "app": {

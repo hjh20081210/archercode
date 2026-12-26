@@ -12,6 +12,7 @@
  */
 import type { AgentEvent, Session } from "@archercode/shared";
 import { appendAgentEvent, genId, getState } from "./store.js";
+import { baseRepoDir, ensureTaskWorktree } from "./worktrees.js";
 import { gitDiff, listFiles, readFile, runCommand, writeFile } from "./tools.js";
 import fs from "node:fs";
 import path from "node:path";
@@ -66,12 +67,15 @@ function ev(sessionId: string, e: Omit<AgentEvent, "id" | "sessionId" | "ts">): 
   return { id: genId("evt"), sessionId, ts: Date.now(), ...e };
 }
 
-function workDirFor(session: Session): string | null {
+async function workDirFor(session: Session): Promise<string | null> {
   const project = getState().projects.find((p) => p.id === session.projectId);
-  const dir = project?.workspace?.dir;
-  if (!dir || project.workspace?.status !== "ready") return null;
-  const repoDir = path.join(dir, "repo");
-  return project.repo && fs.existsSync(repoDir) ? repoDir : dir;
+  if (!project || project.workspace?.status !== "ready") return null;
+  // 工作流任务 → 独立 worktree（并行沙箱）；否则用仓库根目录
+  if (session.taskId) {
+    const wt = await ensureTaskWorktree(project, session.taskId).catch(() => null);
+    if (wt) return wt;
+  }
+  return baseRepoDir(project);
 }
 
 const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
@@ -223,7 +227,7 @@ async function realLoop(
   emit: (e: AgentEvent) => void,
   ctrl: AbortController
 ): Promise<void> {
-  const workDir = workDirFor(session);
+  const workDir = await workDirFor(session);
   if (!workDir) {
     emit(ev(session.id, { kind: "error", title: "需先开通工作区", detail: "请在 IDE 模式绑定仓库并开通工作区后再执行真实工具。" }));
     return;

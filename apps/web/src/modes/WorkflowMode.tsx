@@ -1,9 +1,11 @@
 import { useRef, useState } from "react";
 import type { AgentEvent, Task, TaskStatus } from "@archercode/shared";
 import { useAutoScroll } from "../lib/ui";
+import { api } from "../lib/api";
 
 interface Props {
   projectId: string;
+  repo?: string;
   tasks: Task[];
   sessions: { id: string; taskId?: string; events: AgentEvent[] }[];
   onMove: (taskId: string, status: TaskStatus) => void;
@@ -17,9 +19,11 @@ const COLUMNS: { status: TaskStatus; label: string; dot: string }[] = [
   { status: "done", label: "完成", dot: "var(--ok)" },
 ];
 
-/** Workflow 模式：任务看板 + Agent 执行（Codex 式云端任务）。 */
-export function WorkflowMode({ projectId, tasks, sessions, onMove, onRun }: Props) {
+/** Workflow 模式：任务看板 + Agent 执行（Codex 式云端任务），每任务独立 worktree，可自动创建 PR。 */
+export function WorkflowMode({ projectId, repo, tasks, sessions, onMove, onRun }: Props) {
   const [title, setTitle] = useState("");
+  const [prBusy, setPrBusy] = useState<Record<string, boolean>>({});
+  const [prError, setPrError] = useState<Record<string, string>>({});
   const feedRef = useRef<HTMLDivElement>(null);
 
   const feed = sessions.flatMap((s) => s.events.slice(-4).map((e) => ({ ...e, key: s.id })));
@@ -29,6 +33,18 @@ export function WorkflowMode({ projectId, tasks, sessions, onMove, onRun }: Prop
     if (!title.trim()) return;
     onRun(title.trim());
     setTitle("");
+  };
+
+  const createPr = async (taskId: string, taskTitle: string) => {
+    setPrBusy((b) => ({ ...b, [taskId]: true }));
+    setPrError((e) => ({ ...e, [taskId]: "" }));
+    try {
+      await api(`/api/tasks/${taskId}/pr`, { method: "POST", body: JSON.stringify({ title: `feat: ${taskTitle}` }) });
+    } catch (err: any) {
+      setPrError((e) => ({ ...e, [taskId]: err?.message ?? "创建失败" }));
+    } finally {
+      setPrBusy((b) => ({ ...b, [taskId]: false }));
+    }
   };
 
   return (
@@ -42,6 +58,9 @@ export function WorkflowMode({ projectId, tasks, sessions, onMove, onRun }: Prop
           onKeyDown={(e) => e.key === "Enter" && create()}
         />
         <button onClick={create} className="btn btn-ink">派发给 Agent</button>
+        {repo && (
+          <span className="muted hidden text-[11.5px] lg:inline">独立 worktree 并行 · 完成后自动 PR</span>
+        )}
       </div>
 
       {feed.length > 0 && (
@@ -81,6 +100,22 @@ export function WorkflowMode({ projectId, tasks, sessions, onMove, onRun }: Prop
                       ▶ 用 Agent 执行
                     </button>
                   )}
+                  {t.prUrl ? (
+                    <a className="btn btn-accent btn-sm mt-2 w-full" href={t.prUrl} target="_blank" rel="noreferrer">
+                      PR #{t.prNumber} ↗
+                    </a>
+                  ) : (
+                    t.status === "review" && repo && (
+                      <button
+                        onClick={() => createPr(t.id, t.title)}
+                        disabled={prBusy[t.id]}
+                        className="btn btn-accent btn-sm mt-2 w-full"
+                      >
+                        {prBusy[t.id] ? "创建 PR 中…" : "创建 PR"}
+                      </button>
+                    )
+                  )}
+                  {prError[t.id] && <div className="mt-1.5 text-[11px] text-[var(--bad)]">{prError[t.id]}</div>}
                 </div>
               ))}
               {colTasks.length === 0 && <div className="task-empty">拖入或创建任务</div>}

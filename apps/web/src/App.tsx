@@ -250,6 +250,7 @@ export default function App() {
             <div className="content-pad">
               <WorkflowMode
                 projectId={currentProjectId}
+                repo={project?.repo}
                 tasks={projectTasks}
                 sessions={taskSessions.map((s) => ({ id: s.id, taskId: s.taskId, events: s.events }))}
                 onMove={(taskId, status: TaskStatus) => send({ type: "task.move", taskId, status })}

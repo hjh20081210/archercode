@@ -129,4 +129,22 @@ export function registerGithubRoutes(app: FastifyInstance, onUpdate: () => void)
     onUpdate();
     return { ok: true };
   });
+
+  // GitHub Actions 集成：手动触发仓库 workflow
+  app.post("/api/github/dispatch", async (req, reply) => {
+    const body = (req.body as { repo?: string; workflowId?: string; ref?: string; inputs?: Record<string, string> }) ?? {};
+    const ref = parseRepo(body.repo ?? "");
+    if (!ref || !body.workflowId) return reply.code(400).send({ error: "repo 与 workflowId 必填" });
+    if (!getToken()) return reply.code(401).send({ error: "需先连接 GitHub" });
+    const res = await fetch(
+      `https://api.github.com/repos/${ref.owner}/${ref.name}/actions/workflows/${body.workflowId}/dispatches`,
+      {
+        method: "POST",
+        headers: ghHeaders(),
+        body: JSON.stringify({ ref: body.ref ?? "main", inputs: body.inputs ?? {} }),
+      }
+    );
+    if (!res.ok) return reply.code(502).send({ error: `dispatch ${res.status}` });
+    return { ok: true };
+  });
 }
