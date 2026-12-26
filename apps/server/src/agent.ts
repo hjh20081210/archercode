@@ -13,14 +13,14 @@
 import type { AgentEvent, Session } from "@archercode/shared";
 import { appendAgentEvent, genId, getState } from "./store.js";
 import { baseRepoDir, ensureTaskWorktree } from "./worktrees.js";
-import { gitDiff, listFiles, readFile, runCommand, writeFile } from "./tools.js";
+import { analyzeImage, generateImage, gitDiff, httpFetch, listFiles, readFile, runCommand, searchFiles, webSearch, writeFile } from "./tools.js";
 import fs from "node:fs";
 import path from "node:path";
 import { resolveModel, type ResolvedModel } from "./models.js";
 import { recordToolCall, recordModel } from "./metrics.js";
 
 export type AdapterName = "mock" | "local" | "openai" | "anthropic";
-type ToolName = "list_files" | "read_file" | "write_file" | "run_command" | "git_diff";
+type ToolName = "list_files" | "read_file" | "write_file" | "run_command" | "git_diff" | "search_files" | "http_fetch" | "web_search" | "analyze_image" | "generate_image";
 
 export function getAdapter(): AdapterName {
   const a = (process.env.AGENT_ADAPTER ?? "mock").toLowerCase();
@@ -34,6 +34,11 @@ const NEEDS_APPROVAL: Record<ToolName, boolean> = {
   write_file: true,
   run_command: true,
   git_diff: false,
+  search_files: false,
+  http_fetch: false,
+  web_search: false,
+  analyze_image: false,
+  generate_image: false,
 };
 
 interface ToolCall {
@@ -95,6 +100,16 @@ async function executeTool(workDir: string, call: ToolCall): Promise<string> {
       return runCommand(workDir, (call.args.command as string) ?? "");
     case "git_diff":
       return gitDiff(workDir);
+    case "search_files":
+      return searchFiles(workDir, String(call.args.query ?? ""), { glob: call.args.glob as string | undefined, maxResults: call.args.maxResults as number | undefined });
+    case "http_fetch":
+      return await httpFetch(String(call.args.url ?? ""), Number(call.args.maxLength ?? 4000));
+    case "web_search":
+      return await webSearch(String(call.args.query ?? ""), Number(call.args.maxResults ?? 5));
+    case "generate_image":
+      return await generateImage(String(call.args.prompt ?? ""), String(call.args.size ?? "1024x1024"));
+    case "analyze_image":
+      return await analyzeImage(workDir, { path: call.args.path as string | undefined, url: call.args.url as string | undefined }, String(call.args.question ?? "详细描述这张图片的内容"));
     default:
       return `(未知工具: ${call.name})`;
   }
@@ -135,6 +150,11 @@ const TOOL_DEFS: { name: ToolName; description: string; params: Record<string, u
   { name: "write_file", description: "写入/覆盖工作区内文件", params: { type: "object", properties: { path: { type: "string" }, content: { type: "string" } }, required: ["path", "content"] } },
   { name: "run_command", description: "在工作目录执行 shell 命令（需审批）", params: { type: "object", properties: { command: { type: "string" } }, required: ["command"] } },
   { name: "git_diff", description: "查看 git 状态与 diff", params: { type: "object", properties: {} } },
+  { name: "search_files", description: "代码库全文检索（正则，可按 glob 过滤文件名）", params: { type: "object", properties: { query: { type: "string" }, glob: { type: "string" }, maxResults: { type: "number" } }, required: ["query"] } },
+  { name: "http_fetch", description: "抓取网页并转为纯文本（含正文提取）", params: { type: "object", properties: { url: { type: "string" }, maxLength: { type: "number" } }, required: ["url"] } },
+  { name: "web_search", description: "联网搜索（免 Key）", params: { type: "object", properties: { query: { type: "string" }, maxResults: { type: "number" } }, required: ["query"] } },
+  { name: "generate_image", description: "AI 生成图片（需在设置中配置 OpenAI 兼容生图模型）", params: { type: "object", properties: { prompt: { type: "string" }, size: { type: "string" } }, required: ["prompt"] } },
+  { name: "analyze_image", description: "识图：用视觉模型理解图片（path 为工作区路径，或 url），未配置视觉模型时返回本地元信息", params: { type: "object", properties: { path: { type: "string" }, url: { type: "string" }, question: { type: "string" } } } },
 ];
 
 function localTurn(step: number, workDir: string, prompt: string): Turn | null {

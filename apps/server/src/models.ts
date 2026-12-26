@@ -46,6 +46,10 @@ export function allSelectable(): { id: string; name: string; type: string; model
   ];
 }
 
+export function listProvidersRaw(): ModelProvider[] {
+  return providers;
+}
+
 export function providerById(id: string): ModelProvider | undefined {
   return providers.find((p) => p.id === id);
 }

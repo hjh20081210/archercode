@@ -10,7 +10,9 @@ async function detectBackend(): Promise<boolean> {
     const timer = setTimeout(() => ctl.abort(), 1200);
     const res = await fetch("/api/health", { signal: ctl.signal });
     clearTimeout(timer);
-    return res.ok;
+    if (!res.ok) return false;
+    const data = (await res.json().catch(() => null)) as { ok?: boolean; adapter?: string } | null;
+    return !!(data && data.ok === true && typeof data.adapter === "string");
   } catch {
     return false;
   }

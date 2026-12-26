@@ -55,6 +55,7 @@ function runMockAgent(sessionId: string, prompt: string) {
   const topic = prompt.trim().slice(0, 40) || "任务";
   const steps = [
     { title: `分析需求：${topic}`, tool: "read_files", detail: "扫描相关源码与配置" },
+    { title: "代码库全文检索", tool: "search_files", detail: "定位相关实现位置" },
     { title: "生成实现方案", tool: "think", detail: "拆解为可执行的改动点" },
     { title: "编写代码", tool: "write_file", detail: "最小改动实现目标" },
     { title: "运行测试校验", tool: "run_command", detail: "npm test / lint" },
