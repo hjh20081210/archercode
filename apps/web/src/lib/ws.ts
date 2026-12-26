@@ -63,8 +63,15 @@ export function useWorkspace() {
     connectedSubs.add(onConn);
 
     const listener: Listener = (msg) => {
-      if (msg.type === "state") setState(msg.state);
-      else if (msg.type === "agent.event") {
+      const dbg = ((window as any).__dbg ??= { evCount: 0, lastEvent: null, lastState: null });
+      if (msg.type === "agent.event") {
+        dbg.evCount++;
+        dbg.lastEvent = { sessionId: msg.event.sessionId, kind: msg.event.kind, title: msg.event.title };
+      }
+      if (msg.type === "state") {
+        dbg.lastState = { sessions: msg.state.sessions.map((x) => x.id + ":" + x.mode + ":" + x.events.length) };
+        setState(msg.state);
+      } else if (msg.type === "agent.event") {
         // 增量合并，事件实时呈现（不等下一次全量快照）
         setState((prev) => {
           if (!prev) return prev;
