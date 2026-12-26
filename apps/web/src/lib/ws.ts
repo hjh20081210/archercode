@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import type { ClientMessage, ServerMessage, WorkspaceState } from "@archercode/shared";
 
 /**
@@ -27,7 +27,34 @@ export function useWorkspace() {
       ws.onmessage = (raw) => {
         try {
           const msg = JSON.parse(String(raw.data)) as ServerMessage;
-          if (msg.type === "state") setState(msg.state);
+          if (msg.type === "state") {
+            setState(msg.state);
+          } else if (msg.type === "agent.event") {
+            // 增量合并，保证事件实时呈现（不等待下一次全量快照）
+            setState((prev) =>
+              prev
+                ? {
+                    ...prev,
+                    sessions: prev.sessions.map((s) =>
+                      s.id === msg.event.sessionId && !s.events.some((e) => e.id === msg.event.id)
+                        ? { ...s, events: [...s.events, msg.event] }
+                        : s
+                    ),
+                  }
+                : prev
+            );
+          } else if (msg.type === "dot.event") {
+            setState((prev) =>
+              prev
+                ? {
+                    ...prev,
+                    dots: prev.dots.map((d) =>
+                      d.id === msg.dotId ? { ...d, activity: [...d.activity, msg.event] } : d
+                    ),
+                  }
+                : prev
+            );
+          }
           for (const fn of listenersRef.current) fn(msg);
         } catch {
           /* ignore */
@@ -51,15 +78,15 @@ export function useWorkspace() {
     };
   }, []);
 
-  const send = (msg: ClientMessage) => {
+  const send = useCallback((msg: ClientMessage) => {
     wsRef.current?.readyState === WebSocket.OPEN && wsRef.current.send(JSON.stringify(msg));
-  };
+  }, []);
 
-  /** 订阅增量事件（agent.event / dot.event） */
-  const onEvent = (fn: (msg: ServerMessage) => void) => {
+  /** 订阅增量事件（agent.event / dot.event / terminal.*），返回取消函数 */
+  const onEvent = useCallback((fn: (msg: ServerMessage) => void) => {
     listenersRef.current.add(fn);
     return () => listenersRef.current.delete(fn);
-  };
+  }, []);
 
   return { state, connected, send, onEvent };
 }

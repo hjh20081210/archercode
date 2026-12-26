@@ -242,6 +242,34 @@ html, body, #root {
 .st-blocked { color: var(--warn); background: color-mix(in srgb, var(--warn) 15%, transparent); }
 .st-celebrating { color: var(--pink); background: color-mix(in srgb, var(--pink) 15%, transparent); }
 
+.term-tabs {
+  flex: none; display: flex; align-items: center; gap: 4px;
+  padding: 8px 12px; border-bottom: 1px solid var(--terminal-line);
+}
+.term-tab {
+  padding: 4px 11px; border-radius: 8px; font-size: 12px; font-family: var(--font-mono);
+  color: var(--terminal-muted); transition: background 0.15s, color 0.15s;
+}
+.term-tab:hover { color: var(--terminal-text); }
+.term-tab.active { background: rgba(255, 255, 255, 0.08); color: var(--terminal-text); }
+.term-tab-meta { margin-left: auto; font-size: 11px; color: var(--terminal-muted); }
+.term-shell { flex: 1; min-height: 0; padding: 8px 4px 4px 12px; }
+.term-shell .xterm { height: 100%; }
+
+/* 审批卡片（Claude Code 式门控） */
+.approval {
+  margin: 10px 0; padding: 12px 14px; border-radius: 12px;
+  border: 1px solid color-mix(in srgb, var(--accent) 45%, var(--terminal-line));
+  background: color-mix(in srgb, var(--accent) 10%, transparent);
+}
+.approval-title { font-size: 12.5px; color: var(--terminal-text); margin-bottom: 6px; }
+.approval-title b { color: #e8926f; }
+.approval-args {
+  font-family: var(--font-mono); font-size: 11px; line-height: 1.6;
+  color: var(--terminal-muted); white-space: pre-wrap; margin-bottom: 10px;
+  max-height: 120px; overflow-y: auto;
+}
+
 /* ---------- 终端（CLI 模式） ---------- */
 .term {
   flex: 1; min-height: 0; display: flex; flex-direction: column;

@@ -52,6 +52,24 @@ packages/shared 共享类型与 WS 协议
 3. **开通工作区**：一键开通 → 服务端 clone 仓库到 `data/workspaces/<projectId>`（token 走 HTTP header，不写入 `.git/config`）。
 4. **code-server 自动开通**：检测到 Docker 时自动 `docker run codercom/code-server` 并映射随机端口，地址自动回填到 IDE 模式（iframe）；无 Docker 时回退本地目录模式，装好 Docker 后点「重新开通」即可。
 
+## Agent 真实工具执行（Phase 2）
+
+CLI 模式有两个 Tab：**Agent**（Plan/Act 对话）与 **Shell**（工作区真终端，node-pty / script 回退）。
+
+Agent 在项目工作区内执行真实工具：
+
+| 工具 | 审批 | 说明 |
+|---|---|---|
+| `list_files` | — | 列出工作区文件（忽略 node_modules/.git/dist） |
+| `read_file` | — | 读取文本文件 |
+| `write_file` | ✅ | 写入/覆盖文件 |
+| `run_command` | ✅ | 工作目录执行命令（120s 超时，输出截断） |
+| `git_diff` | — | git status + diff 汇总 |
+
+- **审批门控**（Claude Code 式）：`write_file` / `run_command` 默认暂停等待你在 UI 点「批准 / 拒绝」；`AGENT_AUTO_APPROVE=true` 跳过（无人值守有风险）。
+- 适配器：`mock`（离线模拟）/ `local`（真实工具确定性演示，无需 LLM）/ `openai` / `anthropic`（真实 LLM 工具调用循环）。
+- 所有路径限制在项目工作区内（拒绝 `..` 逃逸）；需先在 IDE 模式开通工作区。
+
 ## 多端互通
 
 服务端是唯一状态源（`apps/server/data/state.json` 持久化），所有客户端经 WebSocket 收发全量状态 + 增量事件：
@@ -65,7 +83,7 @@ packages/shared 共享类型与 WS 协议
 
 - Phase 0 ✅ Monorepo 脚手架、四模式 UI、Agent Gateway（mock + LLM 规划适配器）、Dots Runtime
 - Phase 1 ✅ GitHub 登录（PAT + OAuth）、仓库列表与绑定、clone 到沙箱工作区、Docker code-server 自动开通回填
-- Phase 2 真实工具执行（文件读写 / 命令 / diff 回放）、PTY 终端
+- Phase 2 ✅ Agent 真实工具执行（list/read/write/run/git_diff + 审批门控 + LLM 工具循环）、PTY 真终端（CLI 双 Tab）
 - Phase 3 Tauri 桌面/移动端打包、推送通知
 - Phase 4 Workflow 并行沙箱任务、自动 PR、GitHub Actions 集成
 - Phase 5 BYOK 多模型、团队协作

@@ -231,10 +231,12 @@ export default function App() {
             (cliSession ? (
               <div className="content-pad">
                 <CliMode
+                  projectId={currentProjectId!}
                   events={cliSession.events}
                   running={running}
                   onPrompt={(text) => send({ type: "agent.prompt", sessionId: cliSession.id, text })}
                   onStop={() => send({ type: "agent.stop", sessionId: cliSession.id })}
+                  onApprove={(toolCallId, approve) => send({ type: "agent.approve", sessionId: cliSession.id, toolCallId, approve })}
                 />
               </div>
             ) : (

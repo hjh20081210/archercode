@@ -1,33 +1,325 @@
 /**
- * Agent Gateway — Plan/Act 循环。
+ * Agent Gateway — Plan/Act 循环（Phase 2：真实工具执行）
  *
  * 适配器：
- *  - mock      : 离线模拟规划 + 工具调用事件流（默认，零依赖可演示）
- *  - openai    : 调用 OpenAI Chat Completions 生成真实计划，执行阶段模拟（Phase 2 接沙箱后真执行）
- *  - anthropic : 调用 Anthropic Messages API 生成真实计划，执行阶段模拟
+ *  - mock      : 离线模拟事件流（默认，零依赖演示）
+ *  - local     : 真实工具执行（确定性演示序列，无需 LLM）：list → read → write → run → diff
+ *  - openai    : OpenAI tool-calling 循环（真实读写文件 / 跑命令）
+ *  - anthropic : Anthropic tool-use 循环
  *
- * 对标 Claude Code 的 phase 循环：planning → acting → reviewing → done。
+ * 审批门控（Claude Code 式）：write_file / run_command 默认需用户批准，
+ * 服务端挂起等待 WS 的 agent.approve；AGENT_AUTO_APPROVE=true 可跳过。
  */
-import type { AgentEvent, Session, WorkspaceState } from "@archercode/shared";
-import { appendAgentEvent, genId } from "./store.js";
+import type { AgentEvent, Session } from "@archercode/shared";
+import { appendAgentEvent, genId, getState } from "./store.js";
+import { gitDiff, listFiles, readFile, runCommand, writeFile } from "./tools.js";
+import fs from "node:fs";
+import path from "node:path";
 
-export type AdapterName = "mock" | "openai" | "anthropic";
+export type AdapterName = "mock" | "local" | "openai" | "anthropic";
+type ToolName = "list_files" | "read_file" | "write_file" | "run_command" | "git_diff";
 
 export function getAdapter(): AdapterName {
   const a = (process.env.AGENT_ADAPTER ?? "mock").toLowerCase();
-  return a === "openai" || a === "anthropic" ? a : "mock";
+  return a === "local" || a === "openai" || a === "anthropic" ? a : "mock";
 }
 
-interface Plan { steps: { title: string; tool: string; detail: string }[]; summary: string }
+const MAX_STEPS = Number(process.env.AGENT_MAX_STEPS ?? 12);
+const NEEDS_APPROVAL: Record<ToolName, boolean> = {
+  list_files: false,
+  read_file: false,
+  write_file: true,
+  run_command: true,
+  git_diff: false,
+};
+
+interface ToolCall {
+  id: string;
+  name: ToolName;
+  args: Record<string, unknown>;
+}
 
 const activeRuns = new Map<string, AbortController>();
+type ApproveResolver = (ok: boolean) => void;
+const approvalWaiters = new Map<string, { resolve: ApproveResolver; timer: NodeJS.Timeout; sessionId: string }>();
+
+export function approveToolCall(toolCallId: string, approve: boolean): void {
+  const w = approvalWaiters.get(toolCallId);
+  if (!w) return;
+  approvalWaiters.delete(toolCallId);
+  clearTimeout(w.timer);
+  w.resolve(approve);
+}
+
+/** 拒绝某会话全部挂起审批（新 prompt 打断旧任务时调用） */
+function denyApprovalsForSession(sessionId: string): void {
+  for (const [id, w] of approvalWaiters) {
+    if (w.sessionId === sessionId) {
+      approvalWaiters.delete(id);
+      clearTimeout(w.timer);
+      w.resolve(false);
+    }
+  }
+}
 
 function ev(sessionId: string, e: Omit<AgentEvent, "id" | "sessionId" | "ts">): AgentEvent {
   return { id: genId("evt"), sessionId, ts: Date.now(), ...e };
 }
 
-// ---------------- Mock 规划 ----------------
-function mockPlan(prompt: string): Plan {
+function workDirFor(session: Session): string | null {
+  const project = getState().projects.find((p) => p.id === session.projectId);
+  const dir = project?.workspace?.dir;
+  if (!dir || project.workspace?.status !== "ready") return null;
+  const repoDir = path.join(dir, "repo");
+  return project.repo && fs.existsSync(repoDir) ? repoDir : dir;
+}
+
+const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
+
+// ============ 工具执行 ============
+async function executeTool(workDir: string, call: ToolCall): Promise<string> {
+  switch (call.name) {
+    case "list_files":
+      return listFiles(workDir, (call.args.dir as string) ?? ".");
+    case "read_file":
+      return readFile(workDir, (call.args.path as string) ?? "");
+    case "write_file":
+      return writeFile(workDir, (call.args.path as string) ?? "", (call.args.content as string) ?? "");
+    case "run_command":
+      return runCommand(workDir, (call.args.command as string) ?? "");
+    case "git_diff":
+      return gitDiff(workDir);
+    default:
+      return `(未知工具: ${call.name})`;
+  }
+}
+
+// ============ 审批 ============
+function requestApproval(
+  sessionId: string,
+  emit: (e: AgentEvent) => void,
+  call: ToolCall
+): Promise<boolean> {
+  emit(
+    ev(sessionId, {
+      kind: "approval",
+      title: `请求执行 ${call.name}`,
+      detail: JSON.stringify(call.args, null, 0).slice(0, 300),
+      meta: { toolCallId: call.id, tool: call.name, args: call.args },
+    })
+  );
+  return new Promise<boolean>((resolve) => {
+    const timer = setTimeout(() => {
+      approvalWaiters.delete(call.id);
+      resolve(false);
+    }, 180_000);
+    approvalWaiters.set(call.id, { resolve, timer, sessionId });
+  });
+}
+
+// ============ 各适配器的下一步 ============
+interface Turn {
+  text?: string;
+  calls: ToolCall[];
+}
+
+const TOOL_DEFS: { name: ToolName; description: string; params: Record<string, unknown> }[] = [
+  { name: "list_files", description: "列出工作区文件（忽略 node_modules/.git/dist）", params: { type: "object", properties: { dir: { type: "string" } } } },
+  { name: "read_file", description: "读取工作区内文本文件", params: { type: "object", properties: { path: { type: "string" } }, required: ["path"] } },
+  { name: "write_file", description: "写入/覆盖工作区内文件", params: { type: "object", properties: { path: { type: "string" }, content: { type: "string" } }, required: ["path", "content"] } },
+  { name: "run_command", description: "在工作目录执行 shell 命令（需审批）", params: { type: "object", properties: { command: { type: "string" } }, required: ["command"] } },
+  { name: "git_diff", description: "查看 git 状态与 diff", params: { type: "object", properties: {} } },
+];
+
+function localTurn(step: number, workDir: string, prompt: string): Turn | null {
+  const readme = ["README.md", "readme.md"].find((f) => fs.existsSync(path.join(workDir, f)));
+  switch (step) {
+    case 0:
+      return { calls: [{ id: genId("call"), name: "list_files", args: {} }] };
+    case 1:
+      return readme
+        ? { calls: [{ id: genId("call"), name: "read_file", args: { path: readme } }] }
+        : { calls: [{ id: genId("call"), name: "git_diff", args: {} }] };
+    case 2:
+      return {
+        text: "准备写入本次任务记录（需审批）",
+        calls: [
+          {
+            id: genId("call"),
+            name: "write_file",
+            args: {
+              path: "AGENT_NOTES.md",
+              content: `# ArcherCode Agent 记录\n\n任务：${prompt.slice(0, 200)}\n时间：${new Date().toISOString()}\n\n> 由 local 适配器写入，用于验证真实工具执行链路。\n`,
+            },
+          },
+        ],
+      };
+    case 3:
+      return { calls: [{ id: genId("call"), name: "run_command", args: { command: "git status --short" } }] };
+    case 4:
+      return { calls: [{ id: genId("call"), name: "git_diff", args: {} }] };
+    default:
+      return null;
+  }
+}
+
+async function openaiTurn(messages: unknown[]): Promise<Turn | null> {
+  const res = await fetch("https://api.openai.com/v1/chat/completions", {
+    method: "POST",
+    headers: { "content-type": "application/json", authorization: `Bearer ${process.env.OPENAI_API_KEY}` },
+    body: JSON.stringify({
+      model: process.env.OPENAI_MODEL ?? "gpt-4o",
+      messages,
+      tools: TOOL_DEFS.map((t) => ({ type: "function", function: { name: t.name, description: t.description, parameters: t.params } })),
+      temperature: 0.2,
+    }),
+  });
+  if (!res.ok) throw new Error(`openai ${res.status}: ${await res.text()}`);
+  const data = (await res.json()) as any;
+  const msg = data.choices[0].message;
+  const calls: ToolCall[] = (msg.tool_calls ?? []).map((c: any) => ({
+    id: c.id,
+    name: c.function.name as ToolName,
+    args: JSON.parse(c.function.arguments ?? "{}"),
+  }));
+  return { text: msg.content ?? undefined, calls };
+}
+
+async function anthropicTurn(messages: unknown[]): Promise<Turn | null> {
+  const res = await fetch("https://api.anthropic.com/v1/messages", {
+    method: "POST",
+    headers: {
+      "content-type": "application/json",
+      "x-api-key": process.env.ANTHROPIC_API_KEY ?? "",
+      "anthropic-version": "2023-06-01",
+    },
+    body: JSON.stringify({
+      model: process.env.ANTHROPIC_MODEL ?? "claude-sonnet-4-5",
+      max_tokens: 2048,
+      system: SYSTEM_PROMPT,
+      tools: TOOL_DEFS.map((t) => ({ name: t.name, description: t.description, input_schema: t.params })),
+      messages,
+    }),
+  });
+  if (!res.ok) throw new Error(`anthropic ${res.status}: ${await res.text()}`);
+  const data = (await res.json()) as any;
+  const calls: ToolCall[] = [];
+  let text: string | undefined;
+  for (const block of data.content ?? []) {
+    if (block.type === "text") text = block.text;
+    if (block.type === "tool_use") calls.push({ id: block.id, name: block.name, args: block.input ?? {} });
+  }
+  return { text, calls };
+}
+
+const SYSTEM_PROMPT =
+  "你是 ArcherCode 的编码智能体，在用户工作区内以工具调用完成目标。" +
+  "原则：先了解再修改；小步改动；写文件或跑命令前明确说明意图（会请求用户审批）；最后用 git_diff 汇总。";
+
+// ============ 真实循环 ============
+async function realLoop(
+  session: Session,
+  prompt: string,
+  emit: (e: AgentEvent) => void,
+  ctrl: AbortController
+): Promise<void> {
+  const workDir = workDirFor(session);
+  if (!workDir) {
+    emit(ev(session.id, { kind: "error", title: "需先开通工作区", detail: "请在 IDE 模式绑定仓库并开通工作区后再执行真实工具。" }));
+    return;
+  }
+  const adapter = getAdapter();
+  const autoApprove = (process.env.AGENT_AUTO_APPROVE ?? "") === "true";
+  emit(ev(session.id, { kind: "message", title: "▸ 用户目标", detail: prompt, meta: { workDir, adapter } }));
+  emit(ev(session.id, { kind: "phase", phase: "planning", title: "规划中…", meta: { adapter } }));
+
+  let messages: unknown[];
+  if (adapter === "openai") {
+    messages = [
+      { role: "system", content: SYSTEM_PROMPT },
+      { role: "user", content: prompt },
+    ];
+  } else {
+    messages = [{ role: "user", content: prompt }];
+  }
+
+  let toolCallsDone = 0;
+  for (let step = 0; step < MAX_STEPS; step++) {
+    if (ctrl.signal.aborted) throw new DOMException("stopped", "AbortError");
+
+    let turn: Turn | null;
+    try {
+      turn =
+        adapter === "local"
+          ? localTurn(step, workDir, prompt)
+          : adapter === "openai"
+            ? await openaiTurn(messages)
+            : await anthropicTurn(messages);
+    } catch (err: any) {
+      emit(ev(session.id, { kind: "error", title: "LLM 调用失败", detail: String(err?.message ?? err) }));
+      return;
+    }
+
+    if (!turn || turn.calls.length === 0) {
+      emit(ev(session.id, { kind: "done", phase: "done", title: "✅ 完成", detail: turn?.text ?? `共执行 ${toolCallsDone} 次工具调用` }));
+      return;
+    }
+
+    if (step === 0) emit(ev(session.id, { kind: "phase", phase: "acting", title: "执行中…", meta: { adapter } }));
+    if (turn.text) emit(ev(session.id, { kind: "message", title: "思考", detail: turn.text }));
+
+    for (const call of turn.calls) {
+      if (ctrl.signal.aborted) throw new DOMException("stopped", "AbortError");
+
+      emit(ev(session.id, { kind: "tool", title: `⚙ ${call.name}`, detail: JSON.stringify(call.args).slice(0, 200), meta: { callId: call.id } }));
+
+      if (NEEDS_APPROVAL[call.name] && !autoApprove) {
+        const ok = await requestApproval(session.id, emit, call);
+        emit(
+          ev(session.id, {
+            kind: "message",
+            title: ok ? "✓ 已批准" : "✕ 已拒绝",
+            detail: call.name,
+          })
+        );
+        if (!ok) continue;
+      }
+
+      let result: string;
+      try {
+        result = await executeTool(workDir, call);
+      } catch (err: any) {
+        result = `错误: ${String(err?.message ?? err)}`;
+      }
+      toolCallsDone++;
+      emit(
+        ev(session.id, {
+          kind: "message",
+          title: `↳ ${call.name} 结果`,
+          detail: result.length > 800 ? result.slice(0, 800) + "\n…" : result,
+        })
+      );
+
+      if (adapter === "openai") {
+        messages = [
+          ...messages,
+          { role: "assistant", content: turn.text ?? null, tool_calls: [{ id: call.id, type: "function", function: { name: call.name, arguments: JSON.stringify(call.args) } }] },
+          { role: "tool", tool_call_id: call.id, content: result },
+        ];
+      } else if (adapter === "anthropic") {
+        messages = [
+          ...messages,
+          { role: "assistant", content: [{ type: "tool_use", id: call.id, name: call.name, input: call.args }] },
+          { role: "user", content: [{ type: "tool_result", tool_use_id: call.id, content: result }] },
+        ];
+      }
+    }
+  }
+  emit(ev(session.id, { kind: "done", phase: "done", title: "✅ 完成（达到步数上限）", detail: `共执行 ${toolCallsDone} 次工具调用` }));
+}
+
+// ============ 离线模拟（mock） ============
+function mockPlan(prompt: string): { steps: { title: string; tool: string; detail: string }[]; summary: string } {
   const topic = prompt.trim().slice(0, 60) || "任务";
   return {
     steps: [
@@ -41,62 +333,33 @@ function mockPlan(prompt: string): Plan {
   };
 }
 
-// ---------------- 真实 LLM 规划 ----------------
-async function llmPlan(prompt: string): Promise<Plan> {
-  const adapter = getAdapter();
-  const sys =
-    "你是资深软件工程师。把用户目标拆成 3-5 步执行计划，严格返回 JSON：" +
-    '{"steps":[{"title":"...","tool":"read_files|write_file|run_command|think|report","detail":"..."}],"summary":"一句话总结"}';
-  if (adapter === "openai") {
-    const res = await fetch("https://api.openai.com/v1/chat/completions", {
-      method: "POST",
-      headers: {
-        "content-type": "application/json",
-        authorization: `Bearer ${process.env.OPENAI_API_KEY}`,
-      },
-      body: JSON.stringify({
-        model: process.env.OPENAI_MODEL ?? "gpt-4o",
-        messages: [
-          { role: "system", content: sys },
-          { role: "user", content: prompt },
-        ],
-        response_format: { type: "json_object" },
-        temperature: 0.2,
-      }),
-    });
-    if (!res.ok) throw new Error(`openai ${res.status}: ${await res.text()}`);
-    const data = (await res.json()) as any;
-    return JSON.parse(data.choices[0].message.content) as Plan;
+async function mockLoop(session: Session, prompt: string, emit: (e: AgentEvent) => void, ctrl: AbortController): Promise<void> {
+  emit(ev(session.id, { kind: "message", title: "▸ 用户目标", detail: prompt }));
+  emit(ev(session.id, { kind: "phase", phase: "planning", title: "规划中（mock）…", meta: { adapter: "mock" } }));
+  const plan = mockPlan(prompt);
+  emit(ev(session.id, { kind: "message", title: "计划", detail: plan.summary }));
+  plan.steps.forEach((s, i) => emit(ev(session.id, { kind: "plan-step", title: `${i + 1}. ${s.title}`, detail: s.detail, meta: { tool: s.tool } })));
+  emit(ev(session.id, { kind: "phase", phase: "acting", title: "执行中…", meta: { adapter: "mock" } }));
+  for (const step of plan.steps) {
+    if (ctrl.signal.aborted) throw new DOMException("stopped", "AbortError");
+    await sleep(900);
+    emit(ev(session.id, { kind: "tool", title: `⚙ ${step.tool}`, detail: step.detail }));
   }
-  const res = await fetch("https://api.anthropic.com/v1/messages", {
-    method: "POST",
-    headers: {
-      "content-type": "application/json",
-      "x-api-key": process.env.ANTHROPIC_API_KEY ?? "",
-      "anthropic-version": "2023-06-01",
-    },
-    body: JSON.stringify({
-      model: process.env.ANTHROPIC_MODEL ?? "claude-sonnet-4-5",
-      max_tokens: 1024,
-      system: sys,
-      messages: [{ role: "user", content: prompt }],
-    }),
-  });
-  if (!res.ok) throw new Error(`anthropic ${res.status}: ${await res.text()}`);
-  const data = (await res.json()) as any;
-  const text: string = data.content?.[0]?.text ?? "{}";
-  const jsonText = text.slice(text.indexOf("{"), text.lastIndexOf("}") + 1);
-  return JSON.parse(jsonText) as Plan;
+  emit(ev(session.id, { kind: "phase", phase: "reviewing", title: "审查与汇总" }));
+  await sleep(600);
+  emit(ev(session.id, { kind: "diff", title: "变更摘要", detail: plan.steps.map((s, i) => `+ step ${i + 1}: ${s.title}`).join("\n") }));
+  emit(ev(session.id, { kind: "done", phase: "done", title: "✅ 完成", detail: plan.summary }));
 }
 
-// ---------------- 运行 ----------------
-export function runPrompt(
-  session: Session,
-  prompt: string,
-  broadcast: (e: AgentEvent) => void
-): void {
-  if (activeRuns.has(session.id)) return; // 该会话已有任务在跑
-
+// ============ 入口 ============
+export function runPrompt(session: Session, prompt: string, broadcast: (e: AgentEvent) => void): void {
+  // 新任务打断旧运行：中断执行流，拒绝其挂起审批
+  const old = activeRuns.get(session.id);
+  if (old) {
+    old.abort();
+    denyApprovalsForSession(session.id);
+    activeRuns.delete(session.id);
+  }
   const ctrl = new AbortController();
   activeRuns.set(session.id, ctrl);
   const emit = (e: AgentEvent) => {
@@ -104,38 +367,9 @@ export function runPrompt(
     broadcast(e);
   };
 
-  const work = (async () => {
+  void (async () => {
     try {
-      emit(ev(session.id, { kind: "message", title: "▸ 用户目标", detail: prompt }));
-
-      emit(ev(session.id, { kind: "phase", phase: "planning", title: "规划中…", meta: { adapter: getAdapter() } }));
-      let plan: Plan;
-      try {
-        plan = getAdapter() === "mock" ? mockPlan(prompt) : await llmPlan(prompt);
-      } catch (err: any) {
-        emit(ev(session.id, { kind: "error", title: "LLM 规划失败，回退 mock", detail: String(err?.message ?? err) }));
-        plan = mockPlan(prompt);
-      }
-      emit(ev(session.id, { kind: "message", title: "计划", detail: plan.summary }));
-      plan.steps.forEach((s, i) => emit(ev(session.id, { kind: "plan-step", title: `${i + 1}. ${s.title}`, detail: s.detail, meta: { tool: s.tool } })));
-
-      emit(ev(session.id, { kind: "phase", phase: "acting", title: "执行中…", meta: { adapter: getAdapter() } }));
-      for (const step of plan.steps) {
-        if (ctrl.signal.aborted) throw new DOMException("stopped", "AbortError");
-        await sleep(step.tool === "run_command" ? 1200 : 900);
-        emit(ev(session.id, { kind: "tool", title: `⚙ ${step.tool}`, detail: step.detail, meta: { phase: "acting" } }));
-      }
-
-      emit(ev(session.id, { kind: "phase", phase: "reviewing", title: "审查与汇总", meta: { adapter: getAdapter() } }));
-      await sleep(800);
-      emit(
-        ev(session.id, {
-          kind: "diff",
-          title: "变更摘要",
-          detail: plan.steps.map((s, i) => `+ step ${i + 1}: ${s.title}`).join("\n"),
-        })
-      );
-      emit(ev(session.id, { kind: "done", phase: "done", title: "✅ 完成", detail: plan.summary }));
+      await (getAdapter() === "mock" ? mockLoop(session, prompt, emit, ctrl) : realLoop(session, prompt, emit, ctrl));
     } catch (err: any) {
       if (err?.name === "AbortError") {
         emit(ev(session.id, { kind: "error", title: "⏹ 已停止（用户中断）" }));
@@ -146,18 +380,8 @@ export function runPrompt(
       activeRuns.delete(session.id);
     }
   })();
-
-  void work;
 }
 
 export function stopRun(sessionId: string): void {
   activeRuns.get(sessionId)?.abort();
 }
-
-const sleep = (ms: number) =>
-  new Promise<void>((resolve, reject) => {
-    const t = setTimeout(resolve, ms);
-    // 由 stopRun 触发的 abort 通过检查点生效；这里不做精确打断
-    void t;
-    void reject;
-  });

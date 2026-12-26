@@ -14,11 +14,12 @@ import type {
   ServerMessage,
   WorkspaceState,
 } from "@archercode/shared";
-import { getAdapter, runPrompt, stopRun } from "./agent.js";
+import { approveToolCall, getAdapter, runPrompt, stopRun } from "./agent.js";
 import { applyFeedback, createDot, ensureDemoDot, startDotsRuntime } from "./dots.js";
 import { registerGithubRoutes } from "./github.js";
 import { registerAuthRoutes, getAuth } from "./auth.js";
 import { registerSandboxRoutes, sandboxMode } from "./sandbox.js";
+import { TerminalManager } from "./terminal.js";
 import { findDot, findSession, findTask, genId, getState, loadState, saveState } from "./store.js";
 
 const PORT = Number(process.env.PORT ?? 8080);
@@ -67,13 +68,21 @@ function broadcastDotEvent(dotId: string, e: DotEvent) {
   broadcast({ type: "dot.event", dotId, event: e });
 }
 
+// 真终端：输出广播到所有端（多端可同屏）
+const terminals = new TerminalManager(
+  (id, data) => broadcast({ type: "terminal.output", terminalId: id, data }),
+  (id, code) => broadcast({ type: "terminal.exit", terminalId: id, code })
+);
+// 每个 WS 连接持有的终端（断开时回收）
+const ownedTerminals = new Map<WebSocket, Set<string>>();
+
 function snapshot(): ServerMessage {
   return { type: "state", state: getState() };
 }
 
 loadState();
 
-function handleMessage(msg: ClientMessage): void {
+async function handleMessage(msg: ClientMessage, ws?: WebSocket): Promise<void> {
   const state = getState();
   switch (msg.type) {
     case "project.create": {
@@ -115,6 +124,34 @@ function handleMessage(msg: ClientMessage): void {
     }
     case "agent.stop": {
       stopRun(msg.sessionId);
+      break;
+    }
+    case "agent.approve": {
+      approveToolCall(msg.toolCallId, msg.approve);
+      break;
+    }
+    case "terminal.open": {
+      const id = await terminals.open(msg.projectId, msg.cols ?? 90, msg.rows ?? 28);
+      if (id && ws) {
+        const set = ownedTerminals.get(ws) ?? new Set<string>();
+        set.add(id);
+        ownedTerminals.set(ws, set);
+        send(ws, { type: "terminal.opened", terminalId: id });
+      } else if (ws) {
+        send(ws, { type: "error", message: "workspace not ready" });
+      }
+      break;
+    }
+    case "terminal.input": {
+      terminals.write(msg.terminalId, msg.data);
+      break;
+    }
+    case "terminal.resize": {
+      terminals.resize(msg.terminalId, msg.cols, msg.rows);
+      break;
+    }
+    case "terminal.close": {
+      terminals.close(msg.terminalId);
       break;
     }
     case "task.create": {
@@ -184,18 +221,27 @@ wss.on("connection", (ws) => {
   send(ws, snapshot());
 
   ws.on("message", (raw) => {
-    try {
-      const msg = JSON.parse(String(raw)) as ClientMessage;
-      handleMessage(msg);
-      // 状态变更后向所有客户端广播最新快照（v0.1 简化：全量快照；Phase 1 换 CRDT 增量）
-      broadcast({ type: "state", state: getState() });
-    } catch (err) {
-      console.error("[ws] bad message:", err);
-      send(ws, { type: "error", message: "invalid message" });
-    }
+    void (async () => {
+      try {
+        const msg = JSON.parse(String(raw)) as ClientMessage;
+        await handleMessage(msg, ws);
+        // 状态变更后向所有客户端广播最新快照（v0.1 简化：全量快照）
+        broadcast({ type: "state", state: getState() });
+      } catch (err) {
+        console.error("[ws] bad message:", err);
+        send(ws, { type: "error", message: "invalid message" });
+      }
+    })();
   });
 
-  ws.on("close", () => clients.delete(ws));
+  ws.on("close", () => {
+    clients.delete(ws);
+    const owned = ownedTerminals.get(ws);
+    if (owned) {
+      for (const id of owned) terminals.close(id);
+      ownedTerminals.delete(ws);
+    }
+  });
   ws.on("error", () => clients.delete(ws));
 });
 

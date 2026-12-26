@@ -8,6 +8,7 @@ export type AgentEventKind =
   | "tool"
   | "message"
   | "diff"
+  | "approval"
   | "done"
   | "error";
 
@@ -96,6 +97,11 @@ export type ClientMessage =
   | { type: "session.switch-mode"; sessionId: string; mode: Mode }
   | { type: "agent.prompt"; sessionId: string; text: string }
   | { type: "agent.stop"; sessionId: string }
+  | { type: "agent.approve"; sessionId: string; toolCallId: string; approve: boolean }
+  | { type: "terminal.open"; projectId: string; cols?: number; rows?: number }
+  | { type: "terminal.input"; terminalId: string; data: string }
+  | { type: "terminal.resize"; terminalId: string; cols: number; rows: number }
+  | { type: "terminal.close"; terminalId: string }
   | { type: "task.create"; projectId: string; title: string }
   | { type: "task.move"; taskId: string; status: TaskStatus }
   | { type: "workflow.run"; projectId: string; title: string }
@@ -107,6 +113,9 @@ export type ServerMessage =
   | { type: "state"; state: WorkspaceState }
   | { type: "agent.event"; event: AgentEvent }
   | { type: "dot.event"; dotId: string; event: DotEvent }
+  | { type: "terminal.opened"; terminalId: string }
+  | { type: "terminal.output"; terminalId: string; data: string }
+  | { type: "terminal.exit"; terminalId: string; code: number }
   | { type: "error"; message: string };
 
 export const MODE_LABELS: Record<Mode, string> = {
