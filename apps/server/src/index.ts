@@ -1,0 +1,213 @@
+/**
+ * ArcherCode 服务端入口
+ *  - REST: /api/health
+ *  - WS  : /ws  （协议见 packages/shared）
+ */
+import "dotenv/config";
+import Fastify from "fastify";
+import { WebSocketServer, WebSocket } from "ws";
+import type http from "node:http";
+import type {
+  AgentEvent,
+  ClientMessage,
+  DotEvent,
+  ServerMessage,
+  WorkspaceState,
+} from "@archercode/shared";
+import { getAdapter, runPrompt, stopRun } from "./agent.js";
+import { applyFeedback, createDot, ensureDemoDot, startDotsRuntime } from "./dots.js";
+import { findDot, findSession, findTask, genId, getState, loadState, saveState } from "./store.js";
+
+const PORT = Number(process.env.PORT ?? 8080);
+
+const app = Fastify({ logger: { level: "warn" } });
+
+app.get("/api/health", async () => ({
+  ok: true,
+  adapter: getAdapter(),
+  projects: getState().projects.length,
+  dots: getState().dots.length,
+}));
+
+const server = app.server as http.Server;
+const wss = new WebSocketServer({ server, path: "/ws" });
+
+const clients = new Set<WebSocket>();
+
+function send(ws: WebSocket, msg: ServerMessage) {
+  if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(msg));
+}
+
+function broadcast(msg: ServerMessage, except?: WebSocket) {
+  for (const ws of clients) {
+    if (ws !== except) send(ws, msg);
+  }
+}
+
+function broadcastAgentEvent(e: AgentEvent) {
+  broadcast({ type: "agent.event", event: e });
+  // Workflow 联动：任务绑定的会话完成 → 自动流转到「待审」
+  if (e.kind === "done" || e.kind === "error") {
+    const s = findSession(e.sessionId);
+    const task = s?.taskId ? findTask(s.taskId) : undefined;
+    if (task && task.status === "in_progress") {
+      task.status = e.kind === "done" ? "review" : "todo";
+      saveState();
+      broadcast({ type: "state", state: getState() });
+    }
+  }
+}
+
+function broadcastDotEvent(dotId: string, e: DotEvent) {
+  broadcast({ type: "dot.event", dotId, event: e });
+}
+
+function snapshot(): ServerMessage {
+  return { type: "state", state: getState() };
+}
+
+loadState();
+
+function handleMessage(msg: ClientMessage): void {
+  const state = getState();
+  switch (msg.type) {
+    case "project.create": {
+      const project = {
+        id: genId("proj"),
+        name: msg.name.trim() || "未命名项目",
+        repo: msg.repo?.trim() || undefined,
+        createdAt: Date.now(),
+      };
+      state.projects.push(project);
+      ensureDemoDot(project);
+      saveState();
+      break;
+    }
+    case "session.create": {
+      state.sessions.push({
+        id: genId("sess"),
+        projectId: msg.projectId,
+        mode: msg.mode,
+        taskId: msg.taskId,
+        createdAt: Date.now(),
+        events: [],
+      });
+      saveState();
+      break;
+    }
+    case "session.switch-mode": {
+      const s = findSession(msg.sessionId);
+      if (s) {
+        s.mode = msg.mode;
+        saveState();
+      }
+      break;
+    }
+    case "agent.prompt": {
+      const s = findSession(msg.sessionId);
+      if (s && msg.text.trim()) runPrompt(s, msg.text, broadcastAgentEvent);
+      break;
+    }
+    case "agent.stop": {
+      stopRun(msg.sessionId);
+      break;
+    }
+    case "task.create": {
+      state.tasks.push({
+        id: genId("task"),
+        projectId: msg.projectId,
+        title: msg.title.trim() || "新任务",
+        status: "todo",
+      });
+      saveState();
+      break;
+    }
+    case "workflow.run": {
+      // 一键派发：创建任务 → 创建会话（绑定 taskId）→ 启动 Agent
+      const task = {
+        id: genId("task"),
+        projectId: msg.projectId,
+        title: msg.title.trim() || "新任务",
+        status: "in_progress" as const,
+      };
+      state.tasks.push(task);
+      const session = {
+        id: genId("sess"),
+        projectId: msg.projectId,
+        mode: "workflow" as const,
+        taskId: task.id,
+        createdAt: Date.now(),
+        events: [],
+      };
+      state.sessions.push(session);
+      saveState();
+      runPrompt(session, `交付任务：${task.title}`, broadcastAgentEvent);
+      break;
+    }
+    case "task.move": {
+      const t = findTask(msg.taskId);
+      if (t) {
+        t.status = msg.status;
+        saveState();
+      }
+      break;
+    }
+    case "dot.create": {
+      createDot(msg.projectId, msg.name, msg.goal);
+      saveState();
+      break;
+    }
+    case "dot.feedback": {
+      const d = findDot(msg.dotId);
+      if (d && msg.text.trim()) applyFeedback(d, msg.text);
+      break;
+    }
+    case "dot.set-active": {
+      const d = findDot(msg.dotId);
+      if (d) {
+        d.active = msg.active;
+        d.status = msg.active ? "thinking" : "idle";
+        saveState();
+      }
+      break;
+    }
+  }
+}
+
+wss.on("connection", (ws) => {
+  clients.add(ws);
+  send(ws, snapshot());
+
+  ws.on("message", (raw) => {
+    try {
+      const msg = JSON.parse(String(raw)) as ClientMessage;
+      handleMessage(msg);
+      // 状态变更后向所有客户端广播最新快照（v0.1 简化：全量快照；Phase 1 换 CRDT 增量）
+      broadcast({ type: "state", state: getState() });
+    } catch (err) {
+      console.error("[ws] bad message:", err);
+      send(ws, { type: "error", message: "invalid message" });
+    }
+  });
+
+  ws.on("close", () => clients.delete(ws));
+  ws.on("error", () => clients.delete(ws));
+});
+
+// Dots 心跳
+startDotsRuntime(broadcastDotEvent);
+
+// 首次启动：预置一个演示项目
+if (getState().projects.length === 0) {
+  handleMessage({ type: "project.create", name: "My First Project" });
+}
+
+app
+  .listen({ port: PORT, host: "0.0.0.0" })
+  .then(() => {
+    console.log(`ArcherCode server: http://localhost:${PORT}  (adapter: ${getAdapter()})`);
+  })
+  .catch((err) => {
+    console.error(err);
+    process.exit(1);
+  });

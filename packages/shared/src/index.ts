@@ -1,0 +1,105 @@
+export type Mode = "cli" | "ide" | "workflow" | "dots";
+
+export type AgentPhase = "planning" | "acting" | "reviewing" | "done" | "error";
+
+export type AgentEventKind =
+  | "phase"
+  | "plan-step"
+  | "tool"
+  | "message"
+  | "diff"
+  | "done"
+  | "error";
+
+export interface AgentEvent {
+  id: string;
+  sessionId: string;
+  ts: number;
+  kind: AgentEventKind;
+  phase?: AgentPhase;
+  title?: string;
+  detail?: string;
+  meta?: Record<string, unknown>;
+}
+
+export type TaskStatus = "todo" | "in_progress" | "review" | "done";
+
+export interface Task {
+  id: string;
+  projectId: string;
+  title: string;
+  status: TaskStatus;
+  sessionId?: string;
+}
+
+export type DotStatus = "idle" | "thinking" | "working" | "blocked" | "celebrating";
+
+export interface DotEvent {
+  id: string;
+  ts: number;
+  kind: "thought" | "action" | "progress" | "blocked" | "milestone" | "feedback";
+  text: string;
+}
+
+export interface Dot {
+  id: string;
+  projectId: string;
+  name: string;
+  emoji: string;
+  goal: string;
+  status: DotStatus;
+  active: boolean;
+  createdAt: number;
+  lastActiveAt: number;
+  memories: string[];
+  activity: DotEvent[];
+}
+
+export interface Project {
+  id: string;
+  name: string;
+  repo?: string;
+  createdAt: number;
+}
+
+export interface Session {
+  id: string;
+  projectId: string;
+  mode: Mode;
+  taskId?: string;
+  createdAt: number;
+  events: AgentEvent[];
+}
+
+export interface WorkspaceState {
+  projects: Project[];
+  sessions: Session[];
+  tasks: Task[];
+  dots: Dot[];
+}
+
+export type ClientMessage =
+  | { type: "project.create"; name: string; repo?: string }
+  | { type: "session.create"; projectId: string; mode: Mode; taskId?: string }
+  | { type: "session.switch-mode"; sessionId: string; mode: Mode }
+  | { type: "agent.prompt"; sessionId: string; text: string }
+  | { type: "agent.stop"; sessionId: string }
+  | { type: "task.create"; projectId: string; title: string }
+  | { type: "task.move"; taskId: string; status: TaskStatus }
+  | { type: "workflow.run"; projectId: string; title: string }
+  | { type: "dot.create"; projectId: string; name?: string; goal: string }
+  | { type: "dot.feedback"; dotId: string; text: string }
+  | { type: "dot.set-active"; dotId: string; active: boolean };
+
+export type ServerMessage =
+  | { type: "state"; state: WorkspaceState }
+  | { type: "agent.event"; event: AgentEvent }
+  | { type: "dot.event"; dotId: string; event: DotEvent }
+  | { type: "error"; message: string };
+
+export const MODE_LABELS: Record<Mode, string> = {
+  cli: "CLI",
+  ide: "IDE",
+  workflow: "Workflow",
+  dots: "Dots",
+};

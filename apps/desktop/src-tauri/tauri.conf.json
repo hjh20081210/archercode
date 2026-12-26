@@ -1,0 +1,31 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "ArcherCode",
+  "version": "0.1.0",
+  "identifier": "dev.archercode.app",
+  "build": {
+    "beforeDevCommand": "npm run dev -w apps/web -- --host",
+    "devUrl": "http://localhost:5173",
+    "beforeBuildCommand": "npm run build -w apps/web",
+    "frontendDist": "../../web/dist"
+  },
+  "app": {
+    "windows": [
+      {
+        "title": "ArcherCode",
+        "width": 1280,
+        "height": 800,
+        "minWidth": 480,
+        "minHeight": 640
+      }
+    ],
+    "security": {
+      "csp": null
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": "all",
+    "icon": ["icons/icon.png"]
+  }
+}
