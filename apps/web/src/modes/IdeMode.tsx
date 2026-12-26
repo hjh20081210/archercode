@@ -4,6 +4,7 @@ import { api } from "../lib/api";
 
 interface Props {
   project: Project;
+  canOperate: boolean;
 }
 
 interface Meta {
@@ -13,7 +14,7 @@ interface Meta {
 }
 
 /** IDE 模式：绑定仓库 → 一键开通工作区 → code-server 地址自动回填 */
-export function IdeMode({ project }: Props) {
+export function IdeMode({ project, canOperate }: Props) {
   const [ws, setWs] = useState<WorkspaceInfo>({ status: "none" });
   const [sandbox, setSandbox] = useState<"docker" | "local">("local");
   const [meta, setMeta] = useState<Meta | null>(null);
@@ -127,7 +128,7 @@ export function IdeMode({ project }: Props) {
               onChange={(e) => setRepoInput(e.target.value)}
               onKeyDown={(e) => e.key === "Enter" && bindRepo()}
             />
-            <button onClick={bindRepo} disabled={busy} className="btn btn-ghost btn-sm">绑定</button>
+            <button onClick={bindRepo} disabled={busy || !canOperate} className="btn btn-ghost btn-sm">绑定</button>
           </div>
         )}
 
@@ -136,8 +137,8 @@ export function IdeMode({ project }: Props) {
         {statusPill}
         {ws.status === "ready" || ws.status === "error" ? (
           <>
-            <button onClick={ensure} disabled={busy} className="btn btn-ghost btn-sm">重新开通</button>
-            <button onClick={stop} className="btn btn-ghost btn-sm">停止</button>
+            <button onClick={ensure} disabled={busy || !canOperate} className="btn btn-ghost btn-sm">重新开通</button>
+            <button onClick={stop} disabled={!canOperate} className="btn btn-ghost btn-sm">停止</button>
           </>
         ) : (
           <button onClick={ensure} disabled={busy || !project.repo} className="btn btn-ink btn-sm">
@@ -172,7 +173,7 @@ export function IdeMode({ project }: Props) {
                     安装 Docker 后点「重新开通」即可自动拉起 code-server 并回填到此页。
                   </p>
                 )}
-                <button onClick={ensure} disabled={busy} className="btn btn-ink w-full">
+                <button onClick={ensure} disabled={busy || !canOperate} className="btn btn-ink w-full">
                   {ws.status === "creating" ? "开通中…" : "开通工作区"}
                 </button>
               </>

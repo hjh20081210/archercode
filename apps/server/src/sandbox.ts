@@ -15,6 +15,7 @@ import type { FastifyInstance } from "fastify";
 import type { Project, WorkspaceInfo } from "@archercode/shared";
 import { DATA_DIR, getState, saveState } from "./store.js";
 import { getToken } from "./auth.js";
+import { requireRole } from "./appauth.js";
 
 const WORKSPACES_DIR = path.join(DATA_DIR, "workspaces");
 const BASE_URL = (process.env.WORKSPACE_BASE_URL ?? "http://localhost").replace(/\/$/, "");
@@ -155,7 +156,7 @@ export function stopWorkspace(project: Project, onUpdate: () => void): void {
 }
 
 export function registerSandboxRoutes(app: FastifyInstance, onUpdate: () => void): void {
-  app.post("/api/projects/:id/workspace", async (req, reply) => {
+  app.post("/api/projects/:id/workspace", { preHandler: requireRole("dev") }, async (req, reply) => {
     const project = getState().projects.find((p) => p.id === (req.params as { id: string }).id);
     if (!project) return reply.code(404).send({ error: "project not found" });
     return { workspace: ensureWorkspace(project, onUpdate), sandbox: sandboxMode() };
@@ -167,7 +168,7 @@ export function registerSandboxRoutes(app: FastifyInstance, onUpdate: () => void
     return { workspace: project.workspace ?? { status: "none" }, sandbox: sandboxMode() };
   });
 
-  app.delete("/api/projects/:id/workspace", async (req, reply) => {
+  app.delete("/api/projects/:id/workspace", { preHandler: requireRole("dev") }, async (req, reply) => {
     const project = getState().projects.find((p) => p.id === (req.params as { id: string }).id);
     if (!project) return reply.code(404).send({ error: "project not found" });
     stopWorkspace(project, onUpdate);

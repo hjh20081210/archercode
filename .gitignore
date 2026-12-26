@@ -8,3 +8,4 @@ apps/server/data/auth.json
 apps/server/data/workspaces/
 .DS_Store
 apps/server/data/models.json
+apps/server/data/users.json

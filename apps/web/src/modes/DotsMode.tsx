@@ -4,6 +4,7 @@ import { DOT_STATUS_STYLE, fmtTime } from "../lib/ui";
 
 interface Props {
   dots: Dot[];
+  canOperate: boolean;
   onCreate: (name: string | undefined, goal: string) => void;
   onFeedback: (dotId: string, text: string) => void;
   onToggle: (dotId: string, active: boolean) => void;
@@ -13,7 +14,7 @@ interface Props {
  * Dots 模式 — 模仿 OpenAI DevDay 2026「Dots」常驻自主 Agent：
  * 每只 Dot 有自己的目标与节奏，24/7 持续推进；人类反馈沉淀为长期记忆。
  */
-export function DotsMode({ dots, onCreate, onFeedback, onToggle }: Props) {
+export function DotsMode({ dots, canOperate, onCreate, onFeedback, onToggle }: Props) {
   const [goal, setGoal] = useState("");
   const [name, setName] = useState("");
   const [feedback, setFeedback] = useState<Record<string, string>>({});
@@ -42,7 +43,7 @@ export function DotsMode({ dots, onCreate, onFeedback, onToggle }: Props) {
           onChange={(e) => setGoal(e.target.value)}
           onKeyDown={(e) => e.key === "Enter" && create()}
         />
-        <button onClick={create} className="btn btn-ink">唤醒一只 Dot</button>
+        <button onClick={create} disabled={!canOperate} className="btn btn-ink">唤醒一只 Dot</button>
       </div>
 
       <div className="dots-grid">
@@ -90,7 +91,8 @@ export function DotsMode({ dots, onCreate, onFeedback, onToggle }: Props) {
               <div className="dot-foot">
                 <input
                   className="input"
-                  placeholder={dot.status === "blocked" ? "它在等你拍板…" : "给反馈，塑造它的偏好…"}
+                  disabled={!canOperate}
+                  placeholder={canOperate ? (dot.status === "blocked" ? "它在等你拍板…" : "给反馈，塑造它的偏好…") : "只读模式"}
                   value={feedText}
                   onChange={(e) => setFeedback((f) => ({ ...f, [dot.id]: e.target.value }))}
                   onKeyDown={(e) => {
@@ -100,6 +102,7 @@ export function DotsMode({ dots, onCreate, onFeedback, onToggle }: Props) {
                     }
                   }}
                 />
+                {canOperate && (
                 <button
                   onClick={() => {
                     if (feedText.trim()) {
@@ -111,6 +114,7 @@ export function DotsMode({ dots, onCreate, onFeedback, onToggle }: Props) {
                 >
                   反馈
                 </button>
+                )}
                 <button onClick={() => onToggle(dot.id, !dot.active)} className="btn btn-ghost btn-sm">
                   {dot.active ? "暂停" : "唤醒"}
                 </button>

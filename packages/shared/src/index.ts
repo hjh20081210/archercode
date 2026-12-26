@@ -57,9 +57,19 @@ export interface ModelProvider {
   createdAt: number;
 }
 
+export type Role = "viewer" | "dev" | "owner";
+
 export interface PresenceUser {
   id: string;
   name: string;
+  role?: Role;
+}
+
+export interface AppUserMasked {
+  id: string;
+  name: string;
+  role: Role;
+  createdAt: number;
 }
 
 export type DotStatus = "idle" | "thinking" | "working" | "blocked" | "celebrating";
@@ -129,9 +139,10 @@ export type ClientMessage =
   | { type: "agent.prompt"; sessionId: string; text: string; modelId?: string }
   | { type: "agent.stop"; sessionId: string }
   | { type: "agent.approve"; sessionId: string; toolCallId: string; approve: boolean }
+  | { type: "auth.app"; name: string; token: string }
   | { type: "presence.join"; name: string }
   | { type: "task.comment"; taskId: string; text: string }
-  | { type: "terminal.open"; projectId: string; cols?: number; rows?: number }
+  | { type: "terminal.open"; projectId: string; name?: string; cols?: number; rows?: number }
   | { type: "terminal.input"; terminalId: string; data: string }
   | { type: "terminal.resize"; terminalId: string; cols: number; rows: number }
   | { type: "terminal.close"; terminalId: string }
@@ -149,6 +160,8 @@ export type ServerMessage =
   | { type: "terminal.opened"; terminalId: string }
   | { type: "terminal.output"; terminalId: string; data: string }
   | { type: "terminal.exit"; terminalId: string; code: number }
+  | { type: "terminal.typing"; terminalId: string; name: string }
+  | { type: "auth.state"; name: string | null; role: Role; token?: string }
   | { type: "presence"; users: PresenceUser[] }
   | { type: "error"; message: string };
 

@@ -31,11 +31,26 @@ async function tryLoadPty(): Promise<any> {
 
 export class TerminalManager {
   private terms = new Map<string, Term>();
+  /** 共享终端键 → id：同项目同名终端，多端附加同一会话 */
+  private byKey = new Map<string, string>();
+  private lastActivity = new Map<string, number>();
+  private idleTimer: NodeJS.Timeout | null = null;
 
   constructor(
     private onOutput: (id: string, data: string) => void,
     private onExit: (id: string, code: number) => void
-  ) {}
+  ) {
+    // 共享终端常驻：闲置 30 分钟自动回收
+    this.idleTimer = setInterval(() => this.pruneIdle(), 5 * 60_000);
+    this.idleTimer.unref?.();
+  }
+
+  private pruneIdle(): void {
+    const now = Date.now();
+    for (const [id, last] of this.lastActivity) {
+      if (now - last > 30 * 60_000) this.close(id);
+    }
+  }
 
   private workDirFor(projectId: string): string | null {
     const project = getState().projects.find((p) => p.id === projectId);
@@ -45,9 +60,16 @@ export class TerminalManager {
     return project.repo && fs.existsSync(repoDir) ? repoDir : dir;
   }
 
-  async open(projectId: string, cols = 90, rows = 28): Promise<string | null> {
+  /** 打开或附加到共享终端（同项目同名返回同一会话） */
+  async open(projectId: string, name = "main", cols = 90, rows = 28): Promise<string | null> {
     const workDir = this.workDirFor(projectId);
     if (!workDir) return null;
+    const key = `${projectId}:${name}`;
+    const existing = this.byKey.get(key);
+    if (existing && this.terms.has(existing)) {
+      this.lastActivity.set(existing, Date.now());
+      return existing;
+    }
     const id = genId("term");
     const pty = await tryLoadPty();
 
@@ -66,6 +88,8 @@ export class TerminalManager {
         resize: (c, r) => p.resize(c, r),
         kill: () => p.kill(),
       });
+      this.byKey.set(key, id);
+      this.lastActivity.set(id, Date.now());
       return id;
     }
 
@@ -83,15 +107,19 @@ export class TerminalManager {
       write: (d) => p.stdin?.write(d),
       kill: () => p.kill(),
     });
+    this.byKey.set(key, id);
+    this.lastActivity.set(id, Date.now());
     return id;
   }
 
   write(id: string, data: string): void {
     this.terms.get(id)?.write(data);
+    this.lastActivity.set(id, Date.now());
   }
 
   resize(id: string, cols: number, rows: number): void {
     this.terms.get(id)?.resize?.(cols, rows);
+    this.lastActivity.set(id, Date.now());
   }
 
   close(id: string): void {
@@ -99,6 +127,8 @@ export class TerminalManager {
     if (!t) return;
     t.kill();
     this.terms.delete(id);
+    this.lastActivity.delete(id);
+    for (const [k, v] of this.byKey) if (v === id) this.byKey.delete(k);
   }
 
   closeAll(): void {

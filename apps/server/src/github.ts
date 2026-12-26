@@ -7,6 +7,7 @@
 import type { FastifyInstance } from "fastify";
 import { getState, saveState } from "./store.js";
 import { getToken } from "./auth.js";
+import { requireRole } from "./appauth.js";
 
 export interface RepoRef {
   owner: string;
@@ -79,7 +80,7 @@ export function registerGithubRoutes(app: FastifyInstance, onUpdate: () => void)
   });
 
   // 已登录用户的仓库列表（用于选择绑定）
-  app.get("/api/github/repos", async () => {
+  app.get("/api/github/repos", { preHandler: requireRole("dev") }, async () => {
     if (!getToken()) return { authenticated: false, repos: [] };
     const res = await fetch("https://api.github.com/user/repos?per_page=100&sort=pushed", {
       headers: ghHeaders(),
@@ -98,7 +99,7 @@ export function registerGithubRoutes(app: FastifyInstance, onUpdate: () => void)
   });
 
   // 绑定仓库到项目
-  app.post("/api/projects/:id/repo", async (req, reply) => {
+  app.post("/api/projects/:id/repo", { preHandler: requireRole("dev") }, async (req, reply) => {
     const body = (req.body as { repo?: string }) ?? {};
     const ref = parseRepo(body.repo ?? "");
     const project = getState().projects.find((p) => p.id === (req.params as { id: string }).id);
@@ -121,7 +122,7 @@ export function registerGithubRoutes(app: FastifyInstance, onUpdate: () => void)
     return { ok: true, project };
   });
 
-  app.delete("/api/projects/:id/repo", async (req, reply) => {
+  app.delete("/api/projects/:id/repo", { preHandler: requireRole("dev") }, async (req, reply) => {
     const project = getState().projects.find((p) => p.id === (req.params as { id: string }).id);
     if (!project) return reply.code(404).send({ error: "project not found" });
     project.repo = undefined;
@@ -131,7 +132,7 @@ export function registerGithubRoutes(app: FastifyInstance, onUpdate: () => void)
   });
 
   // GitHub Actions 集成：手动触发仓库 workflow
-  app.post("/api/github/dispatch", async (req, reply) => {
+  app.post("/api/github/dispatch", { preHandler: requireRole("dev") }, async (req, reply) => {
     const body = (req.body as { repo?: string; workflowId?: string; ref?: string; inputs?: Record<string, string> }) ?? {};
     const ref = parseRepo(body.repo ?? "");
     if (!ref || !body.workflowId) return reply.code(400).send({ error: "repo 与 workflowId 必填" });

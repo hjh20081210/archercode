@@ -21,6 +21,8 @@ import { registerAuthRoutes, getAuth } from "./auth.js";
 import { registerSandboxRoutes, sandboxMode } from "./sandbox.js";
 import { registerPrRoutes } from "./pr.js";
 import { registerModelRoutes, loadModels } from "./models.js";
+import { registerAppAuthRoutes, loadUsers, verifyAppUser, can } from "./appauth.js";
+import type { Role } from "@archercode/shared";
 import { TerminalManager } from "./terminal.js";
 import { findDot, findSession, findTask, genId, getState, loadState, saveState } from "./store.js";
 
@@ -75,13 +77,35 @@ const terminals = new TerminalManager(
   (id, data) => broadcast({ type: "terminal.output", terminalId: id, data }),
   (id, code) => broadcast({ type: "terminal.exit", terminalId: id, code })
 );
-// 每个 WS 连接持有的终端（断开时回收）
-const ownedTerminals = new Map<WebSocket, Set<string>>();
-
-// 实时在线状态（协作）
+// 实时在线状态（协作，含角色）
 const presence = new Map<WebSocket, { id: string; name: string }>();
-const presenceList = () => [...presence.values()].map(({ id, name }) => ({ id, name }));
+const presenceList = () =>
+  [...presence.entries()].map(([ws, { id, name }]) => ({ id, name, role: connRole.get(ws) ?? "viewer" }));
 const broadcastPresence = () => broadcast({ type: "presence", users: presenceList() });
+
+// 角色权限：连接默认 viewer，auth.app 升级
+const connRole = new Map<WebSocket, Role>();
+const connUser = new Map<WebSocket, string>();
+const WS_MIN_ROLE: Partial<Record<string, Role>> = {
+  "project.create": "dev",
+  "session.create": "dev",
+  "session.switch-mode": "dev",
+  "agent.prompt": "dev",
+  "agent.stop": "dev",
+  "agent.approve": "dev",
+  "task.comment": "dev",
+  "task.move": "dev",
+  "workflow.run": "dev",
+  "dot.create": "dev",
+  "dot.feedback": "dev",
+  "dot.set-active": "dev",
+  "terminal.open": "dev",
+  "terminal.input": "dev",
+  "terminal.resize": "dev",
+  "terminal.close": "dev",
+};
+// 共享终端输入指示节流
+const typingLast = new Map<WebSocket, number>();
 
 function snapshot(): ServerMessage {
   return { type: "state", state: getState() };
@@ -91,7 +115,33 @@ loadState();
 
 async function handleMessage(msg: ClientMessage, ws?: WebSocket): Promise<void> {
   const state = getState();
+  // 权限门控（viewer 只读）
+  const minRole = WS_MIN_ROLE[msg.type];
+  if (minRole) {
+    const role = (ws && connRole.get(ws)) || "viewer";
+    if (!can(role, minRole)) {
+      if (ws) send(ws, { type: "error", message: `需要 ${minRole} 权限（当前只读，请登录成员账号）` });
+      return;
+    }
+  }
   switch (msg.type) {
+    case "auth.app": {
+      if (!ws) break;
+      const user = verifyAppUser(msg.name ?? "", msg.token ?? "");
+      if (!user) {
+        send(ws, { type: "error", message: "凭证无效" });
+        break;
+      }
+      connRole.set(ws, user.role);
+      connUser.set(ws, user.name);
+      send(ws, { type: "auth.state", name: user.name, role: user.role });
+      const prev = presence.get(ws);
+      presence.set(ws, { id: prev?.id ?? genId("peer"), name: user.name });
+      broadcastPresence();
+      // 登录后补发全量状态：客户端此前被门控拒绝的操作（如建会话）可重试
+      broadcast({ type: "state", state: getState() });
+      break;
+    }
     case "project.create": {
       const project = {
         id: genId("proj"),
@@ -161,11 +211,8 @@ async function handleMessage(msg: ClientMessage, ws?: WebSocket): Promise<void> 
       break;
     }
     case "terminal.open": {
-      const id = await terminals.open(msg.projectId, msg.cols ?? 90, msg.rows ?? 28);
+      const id = await terminals.open(msg.projectId, msg.name ?? "main", msg.cols ?? 90, msg.rows ?? 28);
       if (id && ws) {
-        const set = ownedTerminals.get(ws) ?? new Set<string>();
-        set.add(id);
-        ownedTerminals.set(ws, set);
         send(ws, { type: "terminal.opened", terminalId: id });
       } else if (ws) {
         send(ws, { type: "error", message: "workspace not ready" });
@@ -174,6 +221,15 @@ async function handleMessage(msg: ClientMessage, ws?: WebSocket): Promise<void> 
     }
     case "terminal.input": {
       terminals.write(msg.terminalId, msg.data);
+      if (ws) {
+        const now = Date.now();
+        const last = typingLast.get(ws) ?? 0;
+        if (now - last > 1200) {
+          typingLast.set(ws, now);
+          const name = connUser.get(ws) || presence.get(ws)?.name || "有人";
+          broadcast({ type: "terminal.typing", terminalId: msg.terminalId, name });
+        }
+      }
       break;
     }
     case "terminal.resize": {
@@ -268,12 +324,10 @@ wss.on("connection", (ws) => {
   ws.on("close", () => {
     clients.delete(ws);
     presence.delete(ws);
+    connRole.delete(ws);
+    connUser.delete(ws);
+    typingLast.delete(ws);
     broadcastPresence();
-    const owned = ownedTerminals.get(ws);
-    if (owned) {
-      for (const id of owned) terminals.close(id);
-      ownedTerminals.delete(ws);
-    }
   });
   ws.on("error", () => clients.delete(ws));
 });
@@ -286,6 +340,8 @@ registerSandboxRoutes(app, broadcastState);
 registerPrRoutes(app, broadcastState);
 registerModelRoutes(app);
 loadModels();
+registerAppAuthRoutes(app);
+loadUsers();
 
 // Dots 心跳
 startDotsRuntime(broadcastDotEvent);

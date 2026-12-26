@@ -1,10 +1,12 @@
 import { useEffect, useState } from "react";
-import type { ModelProvider } from "@archercode/shared";
+import type { AppUserMasked, ModelProvider, Role } from "@archercode/shared";
 import { api } from "../lib/api";
 
 interface Props {
   open: boolean;
   onClose: () => void;
+  me: { name: string | null; role: Role };
+  onAuthChange: (me: { name: string | null; role: Role }) => void;
 }
 
 interface Form {
@@ -18,19 +20,26 @@ interface Form {
 const EMPTY: Form = { name: "", type: "openai-compatible", baseUrl: "https://api.openai.com/v1", model: "gpt-4o", apiKey: "" };
 
 /** 设置：BYOK 多模型管理（OpenAI 兼容 / Anthropic），含连通性测试 */
-export function SettingsModal({ open, onClose }: Props) {
+export function SettingsModal({ open, onClose, me, onAuthChange }: Props) {
   const [providers, setProviders] = useState<ModelProvider[]>([]);
   const [form, setForm] = useState<Form>(EMPTY);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [test, setTest] = useState<Record<string, string>>({});
+  const [users, setUsers] = useState<AppUserMasked[] | null>(null);
+  const [newUser, setNewUser] = useState<{ name: string; role: Role }>({ name: "", role: "dev" });
+  const [issued, setIssued] = useState<{ name: string; token: string } | null>(null);
 
   const load = () =>
     api<{ providers: ModelProvider[] }>("/api/models").then((r) => setProviders(r.providers ?? [])).catch(() => undefined);
 
   useEffect(() => {
-    if (open) load();
-  }, [open]);
+    if (!open) return;
+    load();
+    if (me.role === "owner") {
+      api<{ users: AppUserMasked[] }>("/api/users").then((r) => setUsers(r.users ?? [])).catch(() => setUsers(null));
+    }
+  }, [open, me.role]);
 
   if (!open) return null;
 
@@ -141,6 +150,76 @@ export function SettingsModal({ open, onClose }: Props) {
         <p className="mt-3 text-[10.5px] leading-relaxed text-[var(--text-3)]">
           提示：CLI 输入栏可随时切换模型；任务会话会记住上次选择。内置 Mock / Local 无需任何配置。
         </p>
+
+        {me.role === "owner" && users && (
+          <>
+            <div className="pop-sep my-4" />
+            <div className="side-label mb-2">用户与角色</div>
+            <div className="space-y-1.5">
+              {users.map((u) => (
+                <div key={u.id} className="flex items-center gap-2 rounded-xl bg-[var(--bg-elev)] px-3 py-2">
+                  <span className="rail-avatar" style={{ width: 24, height: 24 }}>{u.name[0]?.toUpperCase()}</span>
+                  <div className="min-w-0 flex-1">
+                    <div className="text-[13px] font-medium">{u.name}</div>
+                    <div className="text-[10.5px] text-[var(--text-3)]">
+                      {u.role === "owner" ? "管理员" : u.role === "dev" ? "成员" : "只读"}
+                    </div>
+                  </div>
+                  {u.role !== "owner" && (
+                    <button
+                      onClick={async () => {
+                        await api(`/api/users/${u.id}`, { method: "DELETE" });
+                        setUsers(users.filter((x) => x.id !== u.id));
+                      }}
+                      className="btn btn-ghost btn-sm"
+                    >
+                      移除
+                    </button>
+                  )}
+                </div>
+              ))}
+            </div>
+            <div className="mt-2 grid grid-cols-2 gap-2">
+              <input className="input" placeholder="新用户名" value={newUser.name} onChange={(e) => setNewUser({ ...newUser, name: e.target.value })} />
+              <select className="input" value={newUser.role} onChange={(e) => setNewUser({ ...newUser, role: e.target.value as Role })}>
+                <option value="dev">成员</option>
+                <option value="viewer">只读</option>
+              </select>
+            </div>
+            <button
+              onClick={async () => {
+                if (!newUser.name.trim()) return;
+                try {
+                  const r = await api<{ user: { name: string }; token: string }>("/api/users", {
+                    method: "POST",
+                    body: JSON.stringify(newUser),
+                  });
+                  setIssued({ name: r.user.name, token: r.token });
+                  setUsers(await api<{ users: AppUserMasked[] }>("/api/users").then((x) => x.users));
+                  setNewUser({ name: "", role: "dev" });
+                } catch {
+                  /* ignore */
+                }
+              }}
+              disabled={!newUser.name.trim()}
+              className="btn btn-ink btn-sm mt-2"
+            >
+              创建并发放令牌
+            </button>
+            {issued && (
+              <div className="mt-2 rounded-xl bg-[var(--accent-soft)] px-3 py-2 text-[11.5px] leading-relaxed">
+                已创建 <b>{issued.name}</b>，令牌（仅显示一次，请复制发给对方）：
+                <div className="mono mt-1 break-all text-[var(--accent-ink)]">{issued.token}</div>
+              </div>
+            )}
+          </>
+        )}
+
+        {me.role === "viewer" && (
+          <div className="mt-3 rounded-xl bg-[var(--bg-elev)] px-3 py-2 text-[11.5px] text-[var(--text-3)]">
+            当前为只读访客，模型与用户管理需登录管理员账号。
+          </div>
+        )}
       </div>
     </div>
   );

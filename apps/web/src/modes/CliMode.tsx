@@ -11,6 +11,7 @@ interface Props {
   running: boolean;
   models: { id: string; name: string }[];
   currentModelId?: string;
+  canOperate: boolean;
   onPrompt: (text: string, modelId?: string) => void;
   onStop: () => void;
   onApprove: (toolCallId: string, approve: boolean) => void;
@@ -19,11 +20,13 @@ interface Props {
 type Tab = "agent" | "shell";
 
 /** CLI 模式：Agent 对话（Plan/Act + 审批）与真实 PTY 终端双 Tab。 */
-export function CliMode({ projectId, events, running, models, currentModelId, onPrompt, onStop, onApprove }: Props) {
+export function CliMode({ projectId, events, running, models, currentModelId, canOperate, onPrompt, onStop, onApprove }: Props) {
   const [tab, setTab] = useState<Tab>("agent");
   const [input, setInput] = useState("");
   const [decided, setDecided] = useState<Record<string, boolean>>({});
   const [modelId, setModelId] = useState(currentModelId ?? "");
+  const [typingName, setTypingName] = useState<string | null>(null);
+  const [shellNote, setShellNote] = useState<string | null>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
   const shellRef = useRef<HTMLDivElement>(null);
   const termRef = useRef<Terminal | null>(null);
@@ -44,10 +47,10 @@ export function CliMode({ projectId, events, running, models, currentModelId, on
     });
     termRef.current = term;
     term.open(shellRef.current);
-    term.writeln("\x1b[90m正在连接工作区终端…\x1b[0m");
+    term.writeln("\x1b[90m连接共享终端（多端同屏共写）…\x1b[0m");
     term.focus();
 
-    // 先订阅，再 open：避免 terminal.opened 抢在监听前到达
+    // 先订阅，再 open：服务端按项目+名称附加到同一共享会话
     const unsub = onEvent((msg) => {
       if (msg.type === "terminal.opened" && !termIdRef.current) {
         termIdRef.current = msg.terminalId;
@@ -55,6 +58,12 @@ export function CliMode({ projectId, events, running, models, currentModelId, on
         term.focus();
       }
       if (msg.type === "terminal.output" && msg.terminalId === termIdRef.current) term.write(msg.data);
+      if (msg.type === "terminal.typing" && msg.terminalId === termIdRef.current) {
+        setTypingName(msg.name);
+        clearTimeout((window as any).__typingT);
+        (window as any).__typingT = setTimeout(() => setTypingName(null), 2200);
+      }
+      if (msg.type === "error" && msg.message.includes("权限")) setShellNote(msg.message);
       if (msg.type === "terminal.exit" && msg.terminalId === termIdRef.current) {
         term.write("\r\n\x1b[90m[进程已退出]\x1b[0m\r\n");
       }
@@ -97,7 +106,11 @@ export function CliMode({ projectId, events, running, models, currentModelId, on
         </button>
         <span className="flex-1" />
         <span className="term-tab-meta">
-          {tab === "shell" ? "真实 PTY · 工作区 shell" : "Plan/Act · 工具调用需审批"}
+          {tab === "shell"
+            ? shellNote
+              ? shellNote
+              : `共享终端${typingName ? ` · ${typingName} 正在输入…` : ""}${canOperate ? "" : " · 只读"}`
+            : `Plan/Act · 工具调用需审批${canOperate ? "" : " · 只读"}`}
         </span>
       </div>
 
@@ -126,10 +139,10 @@ export function CliMode({ projectId, events, running, models, currentModelId, on
                     </div>
                     <pre className="approval-args">{e.detail}</pre>
                     <div className="flex gap-2">
-                      <button onClick={() => decide(id, true)} disabled={done} className="btn btn-accent btn-sm">
+                      <button onClick={() => decide(id, true)} disabled={done || !canOperate} className="btn btn-accent btn-sm">
                         {decided[id] ? "已批准" : "批准"}
                       </button>
-                      <button onClick={() => decide(id, false)} disabled={done} className="btn btn-sm" style={{ background: "transparent", color: "var(--bad)", border: "1px solid var(--terminal-line)" }}>
+                      <button onClick={() => decide(id, false)} disabled={done || !canOperate} className="btn btn-sm" style={{ background: "transparent", color: "var(--bad)", border: "1px solid var(--terminal-line)" }}>
                         {decided[id] === false ? "已拒绝" : "拒绝"}
                       </button>
                     </div>
@@ -180,6 +193,7 @@ export function CliMode({ projectId, events, running, models, currentModelId, on
             <select
               className="model-select"
               value={modelId}
+              disabled={!canOperate}
               onChange={(e) => setModelId(e.target.value)}
               title="选择模型（BYOK）"
             >

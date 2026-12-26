@@ -11,6 +11,8 @@ interface Props {
   onMove: (taskId: string, status: TaskStatus) => void;
   onRun: (title: string) => void;
   onComment: (taskId: string, text: string) => void;
+  canOperate: boolean;
+  myName?: string | null;
 }
 
 const COLUMNS: { status: TaskStatus; label: string; dot: string }[] = [
@@ -21,7 +23,7 @@ const COLUMNS: { status: TaskStatus; label: string; dot: string }[] = [
 ];
 
 /** Workflow 模式：任务看板 + Agent 执行（Codex 式云端任务），每任务独立 worktree，可自动创建 PR。 */
-export function WorkflowMode({ projectId, repo, tasks, sessions, onMove, onRun, onComment }: Props) {
+export function WorkflowMode({ projectId, repo, tasks, sessions, onMove, onRun, onComment, canOperate, myName }: Props) {
   const [title, setTitle] = useState("");
   const [prBusy, setPrBusy] = useState<Record<string, boolean>>({});
   const [prError, setPrError] = useState<Record<string, string>>({});
@@ -60,7 +62,9 @@ export function WorkflowMode({ projectId, repo, tasks, sessions, onMove, onRun, 
           onChange={(e) => setTitle(e.target.value)}
           onKeyDown={(e) => e.key === "Enter" && create()}
         />
-        <button onClick={create} className="btn btn-ink">派发给 Agent</button>
+        <button onClick={create} disabled={!canOperate} className="btn btn-ink">
+          {canOperate ? "派发给 Agent" : "只读模式"}
+        </button>
         {repo && (
           <span className="muted hidden text-[11.5px] lg:inline">独立 worktree 并行 · 完成后自动 PR</span>
         )}
@@ -97,8 +101,9 @@ export function WorkflowMode({ projectId, repo, tasks, sessions, onMove, onRun, 
                         → {c.label}
                       </button>
                     ))}
+                  {canOperate && " "}
                   </div>
-                  {t.status === "todo" && (
+                  {t.status === "todo" && canOperate && (
                     <button onClick={() => onRun(t.title)} className="btn btn-ink btn-sm mt-2 w-full">
                       ▶ 用 Agent 执行
                     </button>
@@ -111,7 +116,7 @@ export function WorkflowMode({ projectId, repo, tasks, sessions, onMove, onRun, 
                     t.status === "review" && repo && (
                       <button
                         onClick={() => createPr(t.id, t.title)}
-                        disabled={prBusy[t.id]}
+                        disabled={prBusy[t.id] || !canOperate}
                         className="btn btn-accent btn-sm mt-2 w-full"
                       >
                         {prBusy[t.id] ? "创建 PR 中…" : "创建 PR"}
@@ -143,6 +148,7 @@ export function WorkflowMode({ projectId, repo, tasks, sessions, onMove, onRun, 
                             placeholder="写评论…"
                             value={commentText[t.id] ?? ""}
                             onChange={(e) => setCommentText((c) => ({ ...c, [t.id]: e.target.value }))}
+                            disabled={!canOperate}
                             onKeyDown={(e) => {
                               if (e.key === "Enter" && (commentText[t.id] ?? "").trim()) {
                                 onComment(t.id, commentText[t.id]!.trim());
@@ -150,6 +156,7 @@ export function WorkflowMode({ projectId, repo, tasks, sessions, onMove, onRun, 
                               }
                             }}
                           />
+                          {canOperate && (
                           <button
                             onClick={() => {
                               if ((commentText[t.id] ?? "").trim()) {
@@ -161,6 +168,7 @@ export function WorkflowMode({ projectId, repo, tasks, sessions, onMove, onRun, 
                           >
                             发送
                           </button>
+                          )}
                         </div>
                       </div>
                     )}

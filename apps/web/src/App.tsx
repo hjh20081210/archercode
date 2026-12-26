@@ -4,6 +4,8 @@ import { useWorkspace } from "./lib/ws";
 import { api } from "./lib/api";
 import { GitHubModal } from "./components/GitHubModal";
 import { SettingsModal } from "./components/SettingsModal";
+import { AuthModal } from "./components/AuthModal";
+import type { Role } from "@archercode/shared";
 import { CliMode } from "./modes/CliMode";
 import { IdeMode } from "./modes/IdeMode";
 import { WorkflowMode } from "./modes/WorkflowMode";
@@ -37,7 +39,7 @@ const ICONS = {
 };
 
 export default function App() {
-  const { state, connected, send } = useWorkspace();
+  const { state, connected, send, onEvent } = useWorkspace();
   const [currentProjectId, setCurrentProjectId] = useState<string | null>(null);
   const [mode, setMode] = useState<Mode>("cli");
   const [theme, setTheme] = useState(() => localStorage.getItem("archer.theme") ?? "paper");
@@ -51,16 +53,23 @@ export default function App() {
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [peers, setPeers] = useState<{ id: string; name: string }[]>([]);
   const [models, setModels] = useState<{ id: string; name: string }[]>([]);
+  const [me, setMe] = useState<{ name: string | null; role: Role }>(() => ({
+    name: localStorage.getItem("archer.app.name") ?? null,
+    role: localStorage.getItem("archer.app.token") ? "dev" : "viewer",
+  }));
+  const [authOpen, setAuthOpen] = useState(false);
+  const canOperate = me.role !== "viewer";
 
   useEffect(() => {
     api<{ user: string | null }>("/api/auth/config").then((c) => setUser(c.user)).catch(() => undefined);
     api<{ selectable: { id: string; name: string }[] }>("/api/models")
       .then((r) => setModels(r.selectable ?? []))
       .catch(() => undefined);
+    api<{ name: string | null; role: Role }>("/api/auth/app")
+      .then((r) => setMe(r))
+      .catch(() => undefined);
   }, []);
 
-  // 实时协作：在线列表
-  const { onEvent, send: rawSend } = useWorkspace();
   useEffect(
     () => {
       const unsub = onEvent((msg) => {
@@ -72,10 +81,14 @@ export default function App() {
     },
     [onEvent]
   );
+  // WS 连接后：先认证（升级角色），再加入在线列表
   useEffect(() => {
     if (!connected) return;
-    rawSend({ type: "presence.join", name: user ?? `访客-${Math.floor(Math.random() * 90 + 10)}` });
-  }, [connected, user, rawSend]);
+    const token = localStorage.getItem("archer.app.token");
+    const name = localStorage.getItem("archer.app.name") ?? "";
+    if (token) send({ type: "auth.app", name, token });
+    send({ type: "presence.join", name: me.name ?? user ?? `访客-${Math.floor(Math.random() * 90 + 10)}` });
+  }, [connected, me.name, me.role, user, send]);
 
   const projects = state?.projects ?? [];
   const sessions = state?.sessions ?? [];
@@ -133,14 +146,12 @@ export default function App() {
       <nav className="rail">
         <div className="brand-glyph">A</div>
         <button className="rail-btn active" title="项目"><Icon d={ICONS.projects} /></button>
-        <button className="rail-btn" title={user ? `GitHub · ${user}` : "连接 GitHub"} onClick={() => setGhOpen(true)}>
-          <Icon d={ICONS.github} />
-        </button>
-        <button className="rail-btn" title="模型与设置" onClick={() => setSettingsOpen(true)}><Icon d={ICONS.settings} /></button>
+        <button className="rail-btn" title={me.role === "owner" ? "模型、用户与设置" : me.role === "dev" ? "模型与设置" : "登录后可配置"} onClick={() => setSettingsOpen(true)}><Icon d={ICONS.settings} /></button>
         <div className="rail-spacer" />
-        <div className="rail-avatar" title={user ?? "本地工作区"} onClick={() => setGhOpen(true)} style={{ cursor: "pointer" }}>
-          {user ? user[0]?.toUpperCase() : "L"}
-        </div>
+        <button className="rail-avatar" style={{ cursor: "pointer" }} title={`身份：${me.name ?? "未登录（只读）"} · 点击切换账号`} onClick={() => setAuthOpen(true)}>
+          {me.name ? me.name[0]?.toUpperCase() : "?"}
+        </button>
+        <button className="rail-btn" title="GitHub 连接" onClick={() => setGhOpen(true)}><Icon d={ICONS.github} /></button>
       </nav>
 
       {/* 项目侧栏 */}
@@ -275,13 +286,14 @@ export default function App() {
                     send({ type: "agent.prompt", sessionId: cliSession.id, text, modelId: modelId || undefined })
                   }
                   onStop={() => send({ type: "agent.stop", sessionId: cliSession.id })}
+                  canOperate={canOperate}
                   onApprove={(toolCallId, approve) => send({ type: "agent.approve", sessionId: cliSession.id, toolCallId, approve })}
                 />
               </div>
             ) : (
               <div className="flex h-full items-center justify-center text-[var(--text-3)]">正在建立 CLI 会话…</div>
             ))}
-          {mode === "ide" && project && <IdeMode project={project} />}
+          {mode === "ide" && project && <IdeMode project={project} canOperate={canOperate} />}
           {mode === "ide" && !project && (
             <div className="flex h-full items-center justify-center text-[var(--text-3)]">先选择或创建一个项目</div>
           )}
@@ -290,6 +302,8 @@ export default function App() {
               <WorkflowMode
                 projectId={currentProjectId}
                 repo={project?.repo}
+                canOperate={canOperate}
+                myName={me.name}
                 tasks={projectTasks}
                 sessions={taskSessions.map((s) => ({ id: s.id, taskId: s.taskId, events: s.events }))}
                 onMove={(taskId, status: TaskStatus) => send({ type: "task.move", taskId, status })}
@@ -302,6 +316,7 @@ export default function App() {
             <div className="content-pad">
               <DotsMode
                 dots={projectDots}
+                canOperate={canOperate}
                 onCreate={(name, goal) => send({ type: "dot.create", projectId: currentProjectId!, name, goal })}
                 onFeedback={(dotId, text) => send({ type: "dot.feedback", dotId, text })}
                 onToggle={(dotId, active) => send({ type: "dot.set-active", dotId, active })}
@@ -312,7 +327,8 @@ export default function App() {
       </main>
 
       <GitHubModal open={ghOpen} onClose={() => setGhOpen(false)} user={user} onUserChange={setUser} />
-      <SettingsModal open={settingsOpen} onClose={() => setSettingsOpen(false)} />
+      <SettingsModal open={settingsOpen} onClose={() => setSettingsOpen(false)} me={me} onAuthChange={setMe} />
+      <AuthModal open={authOpen} onClose={() => setAuthOpen(false)} me={me} onAuthChange={setMe} />
     </div>
   );
 }

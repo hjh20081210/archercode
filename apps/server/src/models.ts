@@ -10,6 +10,7 @@ import { execFileSync } from "node:child_process";
 import type { FastifyInstance } from "fastify";
 import type { ModelProvider } from "@archercode/shared";
 import { DATA_DIR, genId } from "./store.js";
+import { requireRole } from "./appauth.js";
 
 const FILE = path.join(DATA_DIR, "models.json");
 
@@ -139,22 +140,22 @@ export async function testProvider(id: string): Promise<{ ok: boolean; detail: s
 }
 
 export function registerModelRoutes(app: FastifyInstance): void {
-  app.get("/api/models", async () => ({ providers: listProviders(), selectable: allSelectable() }));
+  app.get("/api/models", { preHandler: requireRole("viewer") }, async () => ({ providers: listProviders(), selectable: allSelectable() }));
 
-  app.post("/api/models", async (req) => {
+  app.post("/api/models", { preHandler: requireRole("owner") }, async (req) => {
     const body = (req.body as Partial<ModelProvider>) ?? {};
     const saved = upsertProvider(body);
     return { provider: mask(saved) };
   });
 
-  app.delete("/api/models/:id", async (req, reply) => {
+  app.delete("/api/models/:id", { preHandler: requireRole("owner") }, async (req, reply) => {
     const id = (req.params as { id: string }).id;
     if (!providerById(id)) return reply.code(404).send({ error: "not found" });
     removeProvider(id);
     return { ok: true };
   });
 
-  app.post("/api/models/:id/test", async (req) => testProvider((req.params as { id: string }).id));
+  app.post("/api/models/:id/test", { preHandler: requireRole("owner") }, async (req) => testProvider((req.params as { id: string }).id));
 }
 
 /** 环境自检（设置页展示） */

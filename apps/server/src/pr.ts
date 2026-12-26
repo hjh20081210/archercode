@@ -11,6 +11,7 @@ import { getState, saveState } from "./store.js";
 import { getToken } from "./auth.js";
 import { parseRepo, fetchRepoMeta } from "./github.js";
 import { baseRepoDir, ensureTaskWorktree, removeTaskWorktree, taskBranch } from "./worktrees.js";
+import { requireRole } from "./appauth.js";
 
 function git(args: string[], cwd: string, token?: string): Promise<string> {
   return new Promise((resolve, reject) => {
@@ -121,7 +122,7 @@ export async function createPrForTask(
 }
 
 export function registerPrRoutes(app: FastifyInstance, onUpdate: () => void): void {
-  app.post("/api/tasks/:id/pr", async (req, reply) => {
+  app.post("/api/tasks/:id/pr", { preHandler: requireRole("dev") }, async (req, reply) => {
     const task = getState().tasks.find((t) => t.id === (req.params as { id: string }).id);
     if (!task) return reply.code(404).send({ error: "task not found" });
     const body = (req.body as { title?: string; body?: string }) ?? {};
@@ -134,7 +135,7 @@ export function registerPrRoutes(app: FastifyInstance, onUpdate: () => void): vo
     }
   });
 
-  app.delete("/api/tasks/:id/worktree", async (req, reply) => {
+  app.delete("/api/tasks/:id/worktree", { preHandler: requireRole("dev") }, async (req, reply) => {
     const task = getState().tasks.find((t) => t.id === (req.params as { id: string }).id);
     if (!task) return reply.code(404).send({ error: "task not found" });
     const project = getState().projects.find((p) => p.id === task.projectId);
