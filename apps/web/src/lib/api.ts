@@ -5,7 +5,8 @@ export async function api<T>(path: string, init?: RequestInit): Promise<T> {
     ...init,
     headers: {
       "content-type": "application/json",
-      ...(appToken() ? { authorization: `Bearer ${appToken()}` } : {}),
+      // 自定义头承载应用令牌：部分托管网关会剥离 Authorization，导致在线预览下鉴权失效
+      ...(appToken() ? { "x-app-token": appToken() } : {}),
       ...(init?.headers ?? {}),
     },
   });

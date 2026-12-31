@@ -96,6 +96,11 @@ export function listMasked(): AppUserMasked[] {
 
 // ---------- REST 门控 ----------
 export function userFromRequest(req: FastifyRequest): AppUser | null {
+  // 优先自定义头 / query（部分托管网关会剥离 Authorization 头），兼容原 Bearer 头
+  const custom = (req.headers["x-app-token"] ?? "") as string;
+  if (custom.trim()) return verifyToken(custom.trim());
+  const q = (req.query as Record<string, string> | undefined)?.app_token;
+  if (q?.trim()) return verifyToken(q.trim());
   const header = (req.headers.authorization ?? "") as string;
   const token = header.startsWith("Bearer ") ? header.slice(7).trim() : "";
   return token ? verifyToken(token) : null;
